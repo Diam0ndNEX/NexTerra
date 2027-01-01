@@ -20,7 +20,7 @@ use crate::knowledge;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 13";
+pub const HEADER: &str = "nexterra 14";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -72,7 +72,7 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         let f = &g.feelings;
         let ep = g.learning.episode;
         out.push_str(&format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             g.region,
             g.people_id,
             g.work.code(),
@@ -96,6 +96,8 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             ep.map(|e| e.start_store).unwrap_or(0),
             ep.map(|e| e.start_deaths).unwrap_or(0),
             ep.map(|e| e.start_hunger).unwrap_or(0),
+            g.apart_years,
+            g.blend_years,
         ));
     }
     for i in 0..REGIONS {
@@ -264,7 +266,7 @@ pub fn load(path: &Path) -> io::Result<World> {
     let n_groups = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
     let mut groups = Vec::with_capacity(n_groups);
     for _ in 0..n_groups {
-        let c = cols(lines.next(), 23)?;
+        let c = cols(lines.next(), 25)?;
         let action = Action::from_code(parse_i64(c[14])?).ok_or_else(invalid)?;
         let reason = parse_i64(c[15])?;
         let reason_value = parse_i64(c[16])?;
@@ -296,6 +298,11 @@ pub fn load(path: &Path) -> io::Result<World> {
         } else {
             None
         };
+        let apart_years = parse_i64(c[23])?;
+        let blend_years = parse_i64(c[24])?;
+        if apart_years < 0 || apart_years > 1000 || blend_years < 0 || blend_years > 1000 {
+            return Err(invalid());
+        }
         groups.push(Group {
             region: c[0].parse::<usize>().map_err(|_| invalid())?,
             people_id: c[1].parse::<usize>().map_err(|_| invalid())?,
@@ -318,6 +325,8 @@ pub fn load(path: &Path) -> io::Result<World> {
             choice: Choice::new(action, reason, reason_value),
             memories: Memories::new(),
             learning: Learning { episode, pending: Vec::new() },
+            apart_years,
+            blend_years,
         });
     }
     w.groups = groups;
@@ -591,6 +600,11 @@ pub fn load(path: &Path) -> io::Result<World> {
     }
     w.skills = skills;
     w.made = made;
+    // A world that split stands for more peoples than the seed made;
+    // the boats follow the made flags for every one of them.
+    while w.boats.len() < n_peoples {
+        w.boats.push(false);
+    }
     for t in 0..n_peoples {
         w.boats[t] = w.made[t][knowledge::BOATS];
     }
@@ -622,7 +636,7 @@ pub fn load(path: &Path) -> io::Result<World> {
             || e.place < -1
             || (e.place != -1 && e.place >= REGIONS as i64)
             || e.kind < 1
-            || e.kind > 10
+            || e.kind > 12
             || e.size < 0
             || e.cause < -1
             || (e.cause >= 0 && e.cause >= e.id)
@@ -647,6 +661,12 @@ pub fn load(path: &Path) -> io::Result<World> {
     w.farm_derive();
     w.rebuild_routes();
     w.rebuild_event_caches();
+    // The contact bitmask follows the peoples: a people that split
+    // after the seed world was made stands without static home
+    // contact, exactly as it does in the world that split it.
+    while w.home_contact.len() < w.names.len() {
+        w.home_contact.push(0);
+    }
     if lines.next().is_some() {
         return Err(invalid());
     }

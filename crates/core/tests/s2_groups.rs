@@ -22,6 +22,8 @@ fn group(region: usize, work: Work, children: i64) -> Group {
         choice: Choice::default(),
         memories: Memories::new(),
         learning: Learning::new(),
+        apart_years: 0,
+        blend_years: 0,
     }
 }
 

@@ -55,6 +55,11 @@ pub struct Group {
     /// What the group has learned: its last big choice and the
     /// comparisons still due.
     pub learning: Learning,
+    /// S3.9: years this group has lived apart from the nearest group
+    /// of its own people, and years it has been blending into a
+    /// majority people it shares a region with.
+    pub apart_years: i64,
+    pub blend_years: i64,
 }
 
 /// Groups live sorted by (region, people_id, work), so equal groups sit together.

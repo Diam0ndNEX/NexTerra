@@ -14,7 +14,8 @@ use crate::leaders::{
 use crate::memory::{Memories, Memory, MEM_STARVATION, MEM_DEATHS, MEM_PROTEST, MEM_MOVE};
 use crate::events::{
     EventLog, EV_DEATH_SPIKE, EV_DISCOVERY, EV_FAMINE, EV_GROUP_DEATH, EV_LEADER_FALL,
-    EV_LEADER_RISE, EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PROTEST, SQUASH_PERIOD_YEARS,
+    EV_LEADER_RISE, EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PEOPLE_JOIN, EV_PEOPLE_SPLIT, EV_PROTEST,
+    SQUASH_PERIOD_YEARS,
 };
 use crate::group::{merge_small, Group, Work};
 use crate::knowledge;
@@ -72,8 +73,9 @@ pub struct World {
     pub land_mass: Vec<usize>,
     /// Static home contact: bit u set in home_contact[t] means the
     /// homes of peoples t and u are neighbouring regions. Derived,
-    /// not saved.
-    pub home_contact: Vec<u32>,
+    /// not saved. The bitmask is wide for the sixty-four peoples a
+    /// world may split into.
+    pub home_contact: Vec<u64>,
     /// Which regions are coasts: land touching water. Derived from
     /// the land at creation, never recomputed. Not saved.
     pub coastal: Vec<bool>,
@@ -315,6 +317,8 @@ impl World {
                     choice: Choice::default(),
                     memories: Memories::new(),
                     learning: Learning::new(),
+                    apart_years: 0,
+                    blend_years: 0,
                 });
             }
             dials.push(Dials::new(500));
@@ -335,7 +339,7 @@ impl World {
         let discoveries = knowledge::table();
         let skills = vec![[0i16; knowledge::N]; homes.len()];
         let made = vec![[false; knowledge::N]; homes.len()];
-        let mut home_contact = vec![0u32; homes.len()];
+        let mut home_contact = vec![0u64; homes.len()];
         for t in 0..homes.len() {
             for &k in land[homes[t]].neighbors.iter() {
                 if land[k].kind == Kind::Water {
@@ -343,7 +347,7 @@ impl World {
                 }
                 for (u, &h2) in homes.iter().enumerate() {
                     if u != t && h2 == k {
-                        home_contact[t] |= 1u32 << u;
+                        home_contact[t] |= 1u64 << u;
                     }
                 }
             }
@@ -534,6 +538,11 @@ impl World {
                     l.age_years += 1;
                 }
             }
+            // S3.9: once a year, groups that live apart from their own
+            // people for two generations become a new people, and
+            // minorities in mixed regions blend into the majority or
+            // harden against it.
+            self.peoples_beat();
             // Every fifty years the old small events squash into yearly
             // totals, keeping every event a kept one points to.
             let y = self.year() as i64;
@@ -808,9 +817,9 @@ impl World {
         // region this week. Every people present in a region is in
         // contact with all of them at once.
         let mut contact = self.home_contact.clone();
-        let mut present = vec![0u32; REGIONS];
+        let mut present = vec![0u64; REGIONS];
         for g in &self.groups {
-            present[g.region] |= 1u32 << g.people_id;
+            present[g.region] |= 1u64 << g.people_id;
         }
         for i in 0..REGIONS {
             let p = present[i];
@@ -1044,6 +1053,186 @@ impl World {
             };
             self.groups[gi].feelings.move_toward(&target);
             self.groups[gi].recent_deaths = 0;
+        }
+    }
+
+    /// S3.9: once a year, groups that live apart from their own people
+    /// for two generations become a new people with a copy of the
+    /// dials; minorities in mixed regions blend into the majority
+    /// people or harden against it.
+    fn peoples_beat(&mut self) {
+        self.split_apart_groups();
+        self.blend_minorities();
+    }
+
+    /// A group whose nearest fellow-group of its own people stands more
+    /// than APART_COST route-cost away, for APART_YEARS years, becomes
+    /// a new people: the dials, the skills, the made flags and the
+    /// boats are copied; the new people gets its own name and a leader
+    /// at the next leadership beat. A world never numbers more than
+    /// MAX_PEOPLE peoples, the width of the contact bitmasks.
+    fn split_apart_groups(&mut self) {
+        const APART_COST: i64 = 40;
+        const APART_YEARS: i64 = 40;
+        const MAX_PEOPLE: usize = 64;
+        // How far each group stands from the nearest group of its own
+        // people in another region. Groups alone stand at nothing: a
+        // people with one group left is not apart from anybody.
+        let n = self.groups.len();
+        let mut nearest = vec![i64::MAX; n];
+        for a in 0..n {
+            let ga = &self.groups[a];
+            for b in 0..n {
+                if a == b {
+                    continue;
+                }
+                let gb = &self.groups[b];
+                if gb.people_id != ga.people_id || gb.region == ga.region {
+                    continue;
+                }
+                let c = self.routes[ga.region * REGIONS + gb.region];
+                if c > 0 && c < nearest[a] {
+                    nearest[a] = c;
+                }
+            }
+        }
+        let year = (self.tick / 52) as i64;
+        let mut changed = false;
+        for gi in 0..n {
+            if nearest[gi] != i64::MAX && nearest[gi] > APART_COST {
+                self.groups[gi].apart_years += 1;
+            } else {
+                self.groups[gi].apart_years = 0;
+            }
+            if self.groups[gi].apart_years < APART_YEARS {
+                continue;
+            }
+            let t = self.names.len();
+            if t >= MAX_PEOPLE {
+                continue;
+            }
+            let old = self.groups[gi].people_id;
+            self.names.push(tribe_name(self.seed, t));
+            self.dials.push(self.dials[old].clone());
+            self.skills.push(self.skills[old]);
+            self.made.push(self.made[old]);
+            self.boats.push(self.boats[old]);
+            // The new people has no static home contact; its people
+            // meet others by sharing regions, like everyone else.
+            self.home_contact.push(0);
+            self.leaders.push(None);
+            self.groups[gi].people_id = t;
+            self.groups[gi].apart_years = 0;
+            self.events.record(
+                year,
+                self.groups[gi].region as i64,
+                EV_PEOPLE_SPLIT,
+                self.groups[gi].band.people(),
+                -1,
+            );
+            changed = true;
+        }
+        if changed {
+            self.groups.sort();
+        }
+    }
+
+    /// In a region where two peoples stand, a minority group either
+    /// blends into the majority people or hardens against it. Living
+    /// no worse than the majority, every year it drifts a twentieth of
+    /// the way to the majority's dials, and after thirty years it
+    /// joins the majority people. Hungering worse by HARDEN_GAP or
+    /// more, it hardens instead: braver, less obedient, less trusting.
+    fn blend_minorities(&mut self) {
+        const BLEND_YEARS: i64 = 30;
+        const HARDEN_GAP: i64 = 50;
+        const DIALS: usize = 8;
+        // Groups are sorted by region, so one pass walks the regions.
+        let mut start = 0;
+        let year = (self.tick / 52) as i64;
+        let mut changed = false;
+        while start < self.groups.len() {
+            let region = self.groups[start].region;
+            let mut end = start;
+            while end < self.groups.len() && self.groups[end].region == region {
+                end += 1;
+            }
+            // The peoples present, their head count, hunger sum and
+            // group count in this region.
+            let mut peoples: Vec<(usize, i64, i64, i64)> = Vec::new();
+            for k in start..end {
+                let g = &self.groups[k];
+                let mut found = false;
+                for x in peoples.iter_mut() {
+                    if x.0 == g.people_id {
+                        x.1 += g.band.people();
+                        x.2 += g.band.hunger;
+                        x.3 += 1;
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    peoples.push((g.people_id, g.band.people(), g.band.hunger, 1));
+                }
+            }
+            if peoples.len() >= 2 {
+                // The majority: the most people, ties by lowest index.
+                let mut best = 0;
+                for k in 1..peoples.len() {
+                    if peoples[k].1 > peoples[best].1 {
+                        best = k;
+                    }
+                }
+                let maj = peoples[best].0;
+                let maj_hunger = peoples[best].2 / peoples[best].3.max(1);
+                for k in start..end {
+                    let (pid, hunger, np) = {
+                        let g = &self.groups[k];
+                        (g.people_id, g.band.hunger, g.band.people())
+                    };
+                    if np == 0 {
+                        continue;
+                    }
+                    if pid == maj {
+                        self.groups[k].blend_years = 0;
+                        continue;
+                    }
+                    if hunger <= maj_hunger + HARDEN_GAP {
+                        // Blend: every dial moves a twentieth of the
+                        // way to the majority people's dial.
+                        self.groups[k].blend_years += 1;
+                        for d in 0..DIALS {
+                            let cur = self.dials[pid].values()[d];
+                            let tgt = self.dials[maj].values()[d];
+                            self.dials[pid].dial_mut(d).push((tgt - cur) / 20);
+                        }
+                        if self.groups[k].blend_years >= BLEND_YEARS {
+                            // The group joins the majority people.
+                            self.groups[k].people_id = maj;
+                            self.groups[k].blend_years = 0;
+                            self.events.record(
+                                year, region as i64, EV_PEOPLE_JOIN, np, -1,
+                            );
+                            changed = true;
+                        }
+                    } else {
+                        // Hardened: braver, less obedient, less trusting.
+                        self.groups[k].blend_years = 0;
+                        self.dials[pid].dial_mut(7).push(2); // courage
+                        self.dials[pid].dial_mut(3).push(-2); // obey
+                        self.dials[pid].dial_mut(5).push(-1); // trust_strangers
+                    }
+                }
+            } else {
+                for k in start..end {
+                    self.groups[k].blend_years = 0;
+                }
+            }
+            start = end;
+        }
+        if changed {
+            self.groups.sort();
         }
     }
 
@@ -1294,6 +1483,8 @@ impl World {
                             choice: src_choice,
                             memories: self.groups[gi].memories.clone(),
                             learning: self.groups[gi].learning.clone(),
+                            apart_years: 0,
+                            blend_years: 0,
                         });
                         pushed[k] = new_idx;
                         new_groups += 1;
@@ -1700,6 +1891,8 @@ impl World {
                 g.choice.action.code(),
                 g.choice.reason,
                 g.choice.reason_value,
+                g.apart_years,
+                g.blend_years,
             ];
             for v in vals {
                 h = draw(h, v as u64, gi as u64, 2);
