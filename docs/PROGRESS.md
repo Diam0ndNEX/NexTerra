@@ -2,7 +2,7 @@
 
 ## Stage 1: One tribe (rules in `docs/stages/S1/`)
 
-- [ ] T0 Set up the iPad
+- [x] T0 Set up the iPad
 - [ ] T1 Random numbers
 - [ ] T2 Land
 - [ ] T3 Weather
@@ -24,3 +24,4 @@
 - [ ] Stage 8: Trained brains (tick the small tasks in `docs/stages/S8.md`)
 
 ## Notes (one line per task)
+- T0: iPad (aarch64, Ubuntu 24.04) ready: rustc/cargo 1.75.0, gcc 13.3, git 2.43, 8 GB RAM free; ./check.sh 1 fails as expected (no rng yet).
