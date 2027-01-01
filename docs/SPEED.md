@@ -21,6 +21,14 @@ The iPad may be slower, because LinuxRunner translates programs. Compare the iPa
 | 2027-01-01 | 2 (S2.2 + speed fixes) | iPad (aarch64, LinuxRunner) | 5,260 |
 | 2027-01-01 | 2 (S2.4 + S2.5) | iPad (aarch64, LinuxRunner) | 3,865 |
 | 2027-01-01 | 2 (S2.7) | iPad (aarch64, LinuxRunner) | 3,329 |
+| 2027-01-01 | 2 (S2.8 + S2.9) | iPad (aarch64, LinuxRunner) | 3,028 |
+
+S2.8 records every event and hashes the growing log; the cause lookups
+were made O(1) with per-region caches (t9: 17 min -> 164 s). The drop
+is structural: the log grows with the world, and every 10 years the
+fingerprint walks all of it. Stage-2 budget 6,000 still missed; the
+stage-3 budget (2,000) has room. S2.9's server is idle between polls
+and costs nothing per step.
 
 After the S2.2 speed fixes the stage 2 world runs 5,260 ticks a second on the iPad (was 829 right before the fixes, about 929 with the committed S2.2 code; the stage 1 reference is 12,572). The remaining gap is structural: stage 2 keeps up to 594 active groups doing full weekly arithmetic plus feelings, work switching, migration and merging, where stage 1 had about 350 bands and fewer mechanisms. The device is also thermally throttled under repeated benchmarking (4,500-5,300 measured across runs).
 

@@ -1,5 +1,7 @@
 //! nexterra: run a world for a number of years, print every ten, fingerprint it.
 
+mod serve;
+
 use std::path::Path;
 use std::process::exit;
 
@@ -9,7 +11,8 @@ use nexterra_core::world::World;
 fn usage() -> &'static str {
     "usage: nexterra run --seed N --years N [--save FILE]
        nexterra resume --save FILE --years N
-       nexterra why [--seed N --years N | --save FILE] EVENT_NUMBER"
+       nexterra why [--seed N --years N | --save FILE] EVENT_NUMBER
+       nexterra serve --seed N [--port 8080] [--lan]"
 }
 
 fn fail(msg: &str) -> ! {
@@ -24,6 +27,8 @@ struct Args {
     years: u64,
     save: Option<String>,
     event_id: Option<i64>,
+    port: u16,
+    lan: bool,
 }
 
 fn parse_number(flag: &str, s: &str) -> u64 {
@@ -35,13 +40,15 @@ fn parse_number(flag: &str, s: &str) -> u64 {
 
 fn parse(args: &[String]) -> Args {
     let command = match args.first() {
-        Some(c) if c == "run" || c == "resume" || c == "why" => c.clone(),
+        Some(c) if c == "run" || c == "resume" || c == "why" || c == "serve" => c.clone(),
         _ => fail(&format!("unknown command {:?}", args.first())),
     };
     let mut seed = 1u64;
     let mut years = 100u64;
     let mut save: Option<String> = None;
     let mut event_id: Option<i64> = None;
+    let mut port = 8080u16;
+    let mut lan = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -59,6 +66,23 @@ fn parse(args: &[String]) -> Args {
             "--save" => {
                 i += 1;
                 save = Some(args.get(i).cloned().unwrap_or_default());
+            }
+            "--port" => {
+                if command != "serve" {
+                    fail("only serve takes --port");
+                }
+                i += 1;
+                let n = parse_number("--port", args.get(i).map(|s| s.as_str()).unwrap_or(""));
+                port = match u16::try_from(n) {
+                    Ok(p) => p,
+                    Err(_) => fail("--port wants a number up to 65535"),
+                };
+            }
+            "--lan" => {
+                if command != "serve" {
+                    fail("only serve takes --lan");
+                }
+                lan = true;
             }
             other => {
                 // why takes one trailing event number.
@@ -84,7 +108,7 @@ fn parse(args: &[String]) -> Args {
             _ => {}
         }
     }
-    Args { command, seed, years, save, event_id }
+    Args { command, seed, years, save, event_id, port, lan }
 }
 
 fn report(w: &World) {
@@ -126,6 +150,10 @@ fn do_why(w: &World, event_id: i64) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a = parse(&args);
+    if a.command == "serve" {
+        serve::run(a.seed, a.port, a.lan);
+        return;
+    }
     if a.command == "why" {
         // why reads the log of a world: either a saved one, or a fresh
         // run, which is deterministic and gives the same log.

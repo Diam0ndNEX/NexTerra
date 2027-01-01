@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>NexTerra viewer</title>
+<style>
+  body { font-family: monospace; background: #111; color: #ddd; margin: 12px; }
+  h1 { font-size: 16px; margin: 0 0 8px 0; }
+  #stats { margin-bottom: 8px; }
+  #stats span { margin-right: 16px; }
+  button { background: #222; color: #ddd; border: 1px solid #555; padding: 4px 10px; margin-right: 6px; cursor: pointer; }
+  button.on { background: #4a4; border-color: #6d6; }
+  #map { display: block; margin: 10px 0; cursor: pointer; }
+  #panel { border: 1px solid #444; padding: 8px; max-width: 900px; }
+  .bar { display: inline-block; width: 120px; height: 8px; background: #333; vertical-align: middle; }
+  .bar i { display: block; height: 8px; background: #6a6; }
+  .grp { border-top: 1px solid #333; padding: 6px 0; }
+  .ev { border-top: 1px solid #333; padding: 2px 0; }
+  small { color: #888; }
+</style>
+</head>
+<body>
+<h1>NexTerra viewer</h1>
+<div id="stats">loading land&hellip;</div>
+<div id="controls">
+  <button id="pause">pause</button>
+  <button data-speed="1" class="on">1x</button>
+  <button data-speed="2">2x</button>
+  <button data-speed="4">4x</button>
+  <button data-speed="8">8x</button>
+</div>
+<svg id="map"></svg>
+<div id="panel">click a region</div>
+<div id="events"></div>
+<script>
+"use strict";
+const KIND_COLORS = ["#246", "#a90", "#4a4", "#284", "#777"];
+const KIND_NAMES = ["water", "desert", "grass", "forest", "mountain"];
+const FEELING_NAMES = ["hunger", "fear", "anger", "hope", "loyalty"];
+const DIAL_NAMES = ["save food", "move early", "protest", "obey", "trust leader", "trust strangers", "share food", "courage"];
+const ACTION_NAMES = ["work", "move", "share", "save", "protest"];
+const REASON_NAMES = ["none", "anger", "move early", "share food", "save food", "follow", "leader"];
+const EVENT_NAMES = ["", "group death", "migration", "merge", "protest", "move", "famine", "death spike", "leader rise", "leader fall"];
+
+let land = null;
+let selected = -1;
+let people_by_region = [];
+
+function el(id) { return document.getElementById(id); }
+
+function post(path, body) {
+  fetch(path, { method: "POST", body: body }).catch(function() {});
+}
+
+function hexPositions(w, h) {
+  // Offset rows, pointy-top hexes drawn as flat polygons in an SVG.
+  const r = 9, dx = r * 1.8, dy = r * 1.6;
+  const pos = [];
+  for (let i = 0; i < w * h; i++) {
+    const x = i % w, y = Math.floor(i / w);
+    pos.push([x * dx + (y % 2 ? dx / 2 : 0) + r, y * dy + r]);
+  }
+  return { pos, r, dx, dy };
+}
+
+function drawMap() {
+  const w = land.width, h = land.height;
+  const { pos, r } = hexPositions(w, h);
+  const svg = el("map");
+  svg.setAttribute("width", w * r * 1.8 + r * 2);
+  svg.setAttribute("height", h * r * 1.6 + r * 2);
+  let html = "";
+  for (let i = 0; i < land.regions.length; i++) {
+    const [cx, cy] = pos[i];
+    let pts = [];
+    for (let k = 0; k < 6; k++) {
+      const a = Math.PI / 180 * (60 * k - 30);
+      pts.push((cx + r * Math.cos(a)).toFixed(1) + "," + (cy + r * Math.sin(a)).toFixed(1));
+    }
+    html += '<polygon points="' + pts.join(" ") + '" data-i="' + i + '" fill="' + KIND_COLORS[land.regions[i].kind] + '" stroke="#111"></polygon>';
+  }
+  svg.innerHTML = html;
+  svg.onclick = function(ev) {
+    let t = ev.target;
+    while (t && t.tagName !== "polygon") t = t.parentNode;
+    if (t && t.dataset) { selected = parseInt(t.dataset.i, 10); renderPanel(); }
+  };
+}
+
+function renderStats(s) {
+  el("stats").innerHTML =
+    "<span>year " + s.year + "</span>" +
+    "<span>people " + s.people + "</span>" +
+    "<span>food " + s.food + "</span>" +
+    "<span>wetness " + s.wetness + "</span>";
+}
+
+function bar(v) {
+  const w = Math.max(0, Math.min(1000, v)) / 10;
+  return '<span class="bar"><i style="width:' + w + '%"></i></span> ' + v;
+}
+
+function renderPanel() {
+  if (selected < 0 || !lastState) { el("panel").innerHTML = "click a region"; return; }
+  const s = lastState;
+  const reg = land.regions[selected];
+  let html = "<b>region " + selected + "</b> (" + KIND_NAMES[reg.kind] +
+    ", capacity " + reg.capacity + ") &mdash; " + (people_by_region[selected] || 0) + " people<br>";
+  const grps = s.groups.filter(function(g) { return g.region === selected; });
+  if (grps.length === 0) html += "<i>no groups</i>";
+  for (const g of grps) {
+    html += '<div class="grp">';
+    html += (g.work === 0 ? "hunters" : "gatherers") + ": " + g.people + " people, store " + g.store +
+      ", hunger " + g.hunger + "<br>";
+    for (let k = 0; k < 5; k++) {
+      html += FEELING_NAMES[k] + " " + bar(g.feelings[k]) + "<br>";
+    }
+    const lead = s.leaders[g.people_id];
+    if (lead && lead.stands) {
+      html += "leader #" + lead.name_idx + ", age " + lead.age_years +
+        ", traits cautious/ruthless/generous/proud: " + lead.traits.join("/") + "<br>";
+    }
+    html += "chose: " + ACTION_NAMES[g.choice.action] +
+      " (reason: " + REASON_NAMES[g.choice.reason] +
+      (g.choice.reason ? " " + g.choice.reason_value : "") + ")";
+    html += "</div>";
+  }
+  // The people's dials, when this region has people.
+  if (grps.length > 0) {
+    const d = s.dials[grps[0].people_id] || [];
+    const du = s.dial_used[grps[0].people_id] || [];
+    html += "<div class=\"grp\"><b>dials</b><br>";
+    for (let k = 0; k < 8; k++) {
+      html += DIAL_NAMES[k] + " " + bar(d[k] || 0) +
+        " <small>used " + (du[k] || 0) + "</small><br>";
+    }
+    html += "</div>";
+  }
+  el("panel").innerHTML = html;
+}
+
+function renderEvents(s) {
+  let html = "<b>recent events</b><br>";
+  if (s.events.length === 0) html += "<i>none yet</i>";
+  for (const e of s.events) {
+    html += '<div class="ev">year ' + e.year + " " + EVENT_NAMES[e.kind] +
+      (e.place >= 0 ? " region " + e.place : "") + ", size " + e.size +
+      " <small>#" + e.id + "</small></div>";
+  }
+  el("events").innerHTML = html;
+}
+
+let lastState = null;
+function renderState(s) {
+  lastState = s;
+  renderStats(s);
+  people_by_region = [];
+  for (const g of s.groups) {
+    people_by_region[g.region] = (people_by_region[g.region] || 0) + g.people;
+  }
+  // Colour hexes by crowding over capacity.
+  const polys = el("map").getElementsByTagName("polygon");
+  for (let i = 0; i < polys.length; i++) {
+    const cap = Math.max(1, land.regions[i].capacity);
+    const crowding = (people_by_region[i] || 0) * 1000 / cap;
+    const base = KIND_COLORS[land.regions[i].kind];
+    polys[i].setAttribute("fill", base);
+    polys[i].setAttribute("stroke", crowding > 700 ? "#d33" : "#111");
+    polys[i].setAttribute("stroke-width", crowding > 700 ? "2" : "1");
+  }
+  renderPanel();
+  renderEvents(s);
+}
+
+async function tick() {
+  try {
+    const r = await fetch("/state");
+    renderState(await r.json());
+  } catch (e) { /* the server is restarting; try again */ }
+  setTimeout(tick, 100); // up to ten times a second
+}
+
+async function boot() {
+  const r = await fetch("/land");
+  land = await r.json();
+  drawMap();
+  el("pause").onclick = function() {
+    const on = el("pause").classList.toggle("on");
+    el("pause").textContent = on ? "resume" : "pause";
+    post("/control", JSON.stringify({ paused: on }));
+  };
+  document.querySelectorAll("button[data-speed]").forEach(function(b) {
+    b.onclick = function() {
+      document.querySelectorAll("button[data-speed]").forEach(function(x) { x.classList.remove("on"); });
+      b.classList.add("on");
+      post("/control", JSON.stringify({ speed: parseInt(b.dataset.speed, 10) }));
+    };
+  });
+  tick();
+}
+boot();
+</script>
+</body>
+</html>

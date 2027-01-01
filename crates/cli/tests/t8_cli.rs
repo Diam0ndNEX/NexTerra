@@ -64,3 +64,41 @@ fn why_walks_the_cause_chain() {
     assert!(!run(&["why"]).0);
     let _ = std::fs::remove_file(p);
 }
+#[test]
+fn serve_answers_a_request() {
+    // Start the server on a free port and fetch the state once. If a
+    // port is taken by something else, the answer is wrong and the
+    // next port is tried.
+    let mut last_err = String::from("no port worked");
+    for p in [18099u16, 18098, 18097, 18096] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_nexterra"))
+            .args(["serve", "--seed", "1", "--port", &p.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let result = (|| -> Result<String, String> {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", p))
+                .map_err(|e| e.to_string())?;
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            use std::io::{Read, Write};
+            s.write_all(b"GET /state HTTP/1.0\r\n\r\n")
+                .map_err(|e| e.to_string())?;
+            let mut buf = Vec::new();
+            s.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&buf).into_owned())
+        })();
+        let _ = child.kill();
+        let _ = child.wait();
+        match result {
+            Ok(body) if body.contains("\"year\":") => return,
+            Ok(body) => {
+                last_err = format!("port {p}: bad body {}", &body[..body.len().min(80)])
+            }
+            Err(e) => last_err = format!("port {p}: {e}"),
+        }
+    }
+    panic!("serve never answered: {last_err}");
+}
