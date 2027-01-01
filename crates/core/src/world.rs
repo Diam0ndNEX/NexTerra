@@ -51,6 +51,12 @@ pub struct World {
     /// Set when something changes the travel costs; the yearly step
     /// then rebuilds the matrix at most once.
     pub routes_dirty: bool,
+    /// One boat flag per people, indexed by people_id. Derived state,
+    /// like routes: built from the land, never saved. An island people
+    /// (home on a land mass of fewer than 30 regions) discovers boats
+    /// out of necessity; stage 3.4 replaces this plain rule with the
+    /// knowledge system.
+    pub boats: Vec<bool>,
     pub groups: Vec<Group>,
     /// One set of dials per people, indexed by people_id.
     pub dials: Vec<Dials>,
@@ -160,7 +166,15 @@ impl World {
         let mut ledger = Ledger::default();
         ledger.start_people = groups.iter().map(|g| g.band.people()).sum();
         ledger.start_food = groups.iter().map(|g| g.band.store).sum();
-        let routes = routes::build(&land);
+        // Island peoples discover boats out of necessity: a people whose
+        // home sits on a land mass of fewer than 30 regions can never
+        // walk anywhere else, so it builds boats.
+        let mut boats = vec![false; homes.len()];
+        for (t, &home) in homes.iter().enumerate() {
+            boats[t] = mass[home] < 30;
+        }
+        let any_boats = boats.iter().any(|&b| b);
+        let routes = routes::build(&land, any_boats);
         World {
             seed,
             tick: 0,
@@ -169,6 +183,7 @@ impl World {
             wild,
             routes,
             routes_dirty: false,
+            boats,
             groups,
             dials,
             leaders: vec![None; homes.len()],
@@ -304,7 +319,8 @@ impl World {
             // Routes are rebuilt at most once a year, and only when
             // something set the dirty flag.
             if self.routes_dirty {
-                self.routes = routes::build(&self.land);
+                let any_boats = self.boats.iter().any(|&b| b);
+                self.routes = routes::build(&self.land, any_boats);
                 self.routes_dirty = false;
             }
         }
