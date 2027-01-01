@@ -1,0 +1,20 @@
+name: windows
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build nexterra.exe
+        run: cargo build --release -p nexterra
+      - name: Smoke test the program
+        run: ./target/release/nexterra.exe run --seed 1 --years 20
+      - name: Upload the program
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexterra-exe
+          path: target/release/nexterra.exe
