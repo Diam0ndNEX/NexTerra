@@ -10,7 +10,7 @@
 - [x] T5 The world and its weekly step
 - [x] T6 Migration
 - [x] T7 Save and load
-- [ ] T8 The program you can run
+- [x] T8 The program you can run
 - [ ] T9 A thousand years
 
 ## Later stages (rules in `docs/stages/`)
@@ -32,3 +32,4 @@
 - T5: world.rs — World::new picks home + up to 3 rich neighbours, weekly step grows wild food, gathers, eats, spoils, grows; full ledgers and hash fingerprint.
 - T6: migrate() every 4th week — crowd-based target choice, lonely/push rules, 1-or-4 share moves with hunger blending; reference hint (651 @ y10, 3674 @ y100) matches exactly; kept tests/ref_hint.rs as my own check.
 - T7: save.rs — plain-text save via tmp+rename, load rebuilds land from seed, InvalidData on any malformed file, never panics.
+- T8: cli — run/resume with --seed/--years/--save, ten-year report lines, save every 100 years and at end, fingerprint {:016x}, exit 2 + usage on bad input, no panics.
