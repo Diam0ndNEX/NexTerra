@@ -4,7 +4,7 @@
 
 use crate::feelings::Feelings;
 use crate::group::{merge_small, Group, Work};
-use crate::land::{generate, Kind, Region, REGIONS};
+use crate::land::{generate, Region, REGIONS};
 use crate::people::Band;
 use crate::rng::draw;
 use crate::weather::{local_wetness, next_wetness, season};
@@ -69,19 +69,33 @@ impl World {
         let mut homes = vec![home];
         homes.extend(nb);
         for i in homes {
-            let work = if land[i].kind == Kind::Forest {
-                Work::Hunter
-            } else {
-                Work::Gatherer
+            // Every start region gets both kinds: hunters take the floor
+            // halves, gatherers the rest.
+            let b = Band { children: 45, adults: 65, old: 15, store: 5000, hunger: 0 };
+            let hunters = Band {
+                children: b.children / 2,
+                adults: b.adults / 2,
+                old: b.old / 2,
+                store: b.store / 2,
+                hunger: 0,
             };
-            groups.push(Group {
-                region: i,
-                people_id: 0,
-                work,
-                band: Band { children: 45, adults: 65, old: 15, store: 5000, hunger: 0 },
-                feelings: Feelings::default(),
-                recent_deaths: 0,
-            });
+            let gatherers = Band {
+                children: b.children - b.children / 2,
+                adults: b.adults - b.adults / 2,
+                old: b.old - b.old / 2,
+                store: b.store - b.store / 2,
+                hunger: 0,
+            };
+            for (work, band) in [(Work::Hunter, hunters), (Work::Gatherer, gatherers)] {
+                groups.push(Group {
+                    region: i,
+                    people_id: 0,
+                    work,
+                    band,
+                    feelings: Feelings::default(),
+                    recent_deaths: 0,
+                });
+            }
         }
         groups.sort();
 
@@ -140,31 +154,39 @@ impl World {
         if self.tick % 52 == 0 {
             self.wetness = next_wetness(self.wetness, self.seed, self.year());
         }
-        // a. wild food grows in every region.
+        // a. wild food grows in every region. A region already at its fullest
+        //    stays there (grown >= full, so min keeps full), so it can be
+        //    skipped without changing anything.
         for i in 0..REGIONS {
+            let full = fullest(&self.land[i]);
+            if self.wild[i] >= full {
+                continue;
+            }
             let grown = self.wild[i] + self.yield_now(i);
-            self.wild[i] = grown.min(fullest(&self.land[i]));
+            self.wild[i] = grown.min(full);
         }
         // b. every group works, eats, spoils and grows. Groups are sorted by
         //    region, so wild food is gathered in region order.
+        let seas = season(self.tick);
         let mut dead: Vec<usize> = Vec::new();
         for gi in 0..self.groups.len() {
-            let i = self.groups[gi].region;
-            let want = (self.groups[gi].band.need() * 9 - self.groups[gi].band.store).max(0);
-            let cap = self.groups[gi].work.harvest_cap(self.groups[gi].band.adults, season(self.tick));
+            let g = &mut self.groups[gi];
+            let i = g.region;
+            let want = (g.band.need() * 9 - g.band.store).max(0);
+            let cap = g.work.harvest_cap(g.band.adults, seas);
             let got = want.min(cap).min(self.wild[i]);
             self.wild[i] -= got;
-            self.groups[gi].band.store += got;
+            g.band.store += got;
             self.ledger.gathered += got;
-            self.ledger.eaten += self.groups[gi].band.eat();
-            let bad = self.groups[gi].band.store * 15 / 1000;
-            self.groups[gi].band.store -= bad;
+            self.ledger.eaten += g.band.eat();
+            let bad = g.band.store * 15 / 1000;
+            g.band.store -= bad;
             self.ledger.spoiled += bad;
-            let c = self.groups[gi].band.grow(self.seed, self.tick, i);
+            let c = g.band.grow(self.seed, self.tick, i);
             self.ledger.births += c.births;
             self.ledger.deaths += c.deaths;
-            self.groups[gi].recent_deaths += c.deaths;
-            if self.groups[gi].band.people() == 0 {
+            g.recent_deaths += c.deaths;
+            if g.band.people() == 0 {
                 dead.push(gi);
             }
         }
@@ -174,9 +196,11 @@ impl World {
             self.groups.remove(gi);
         }
         // d. every fourth week feelings move a quarter of the way to their
-        //    targets, crowding pushes groups to move, then small groups merge.
+        //    targets, groups switch work when the other kind feeds better,
+        //    crowding pushes groups to move, then small groups merge.
         if self.tick % 4 == 0 {
             self.feelings_step();
+            self.switch_work();
         }
         if self.tick % 4 == 3 {
             self.migrate();
@@ -185,10 +209,53 @@ impl World {
         self.tick += 1;
     }
 
+    /// Every fourth week: a group switches work when the other kind feeds
+    /// better in the same region — their hunger is at least 100 lower.
+    fn switch_work(&mut self) {
+        // One pass of facts: hunger sum and group count per region and work.
+        let mut sum = [0i64; REGIONS * 2];
+        let mut n = [0i64; REGIONS * 2];
+        for g in &self.groups {
+            if g.band.people() > 0 {
+                let k = g.region * 2 + g.work.code() as usize;
+                sum[k] += g.band.hunger;
+                n[k] += 1;
+            }
+        }
+        let mut changed = false;
+        for g in &mut self.groups {
+            if g.band.people() == 0 {
+                continue;
+            }
+            let other = 1 - g.work.code() as usize;
+            let k = g.region * 2 + other;
+            if n[k] == 0 {
+                continue;
+            }
+            let other_hunger = sum[k] / n[k];
+            if other_hunger + 100 < g.band.hunger {
+                g.work = if other == 0 { Work::Hunter } else { Work::Gatherer };
+                changed = true;
+            }
+        }
+        if changed {
+            self.groups.sort();
+        }
+    }
+
     /// Every fourth week: each feeling moves a quarter of the way to its
     /// target. Targets come from facts: stores, deaths, hunger compared with
     /// neighbours, and whether the leader helped.
     pub fn feelings_step(&mut self) {
+        // One pass of facts per region, so every group stays O(neighbours).
+        let mut hunger_sum = [0i64; REGIONS];
+        let mut hunger_n = [0i64; REGIONS];
+        for g in &self.groups {
+            if g.band.people() > 0 {
+                hunger_sum[g.region] += g.band.hunger;
+                hunger_n[g.region] += 1;
+            }
+        }
         for gi in 0..self.groups.len() {
             let g = &self.groups[gi];
             let b = &g.band;
@@ -197,12 +264,8 @@ impl World {
             let mut neighbour_hunger = b.hunger;
             let mut n = 0;
             for &j in &self.land[g.region].neighbors {
-                for g2 in self.groups.iter() {
-                    if g2.region == j && g2.band.people() > 0 {
-                        neighbour_hunger += g2.band.hunger;
-                        n += 1;
-                    }
-                }
+                neighbour_hunger += hunger_sum[j];
+                n += hunger_n[j];
             }
             if n > 0 {
                 neighbour_hunger /= n;
@@ -240,20 +303,42 @@ impl World {
     /// Every fourth week the crowding pushes groups to move.
     /// Decisions read a copy; moves change the real groups.
     fn migrate(&mut self) {
-        let before = self.groups.clone();
-        let region_people = |r: usize| -> i64 {
-            before.iter().filter(|g| g.region == r).map(|g| g.band.people()).sum()
-        };
+        // Decisions use the groups as they were at the start of the pass.
+        // Only people and hunger can change inside the pass (region, work
+        // and people_id never do), so a small snapshot replaces the clone.
+        let mut snap: Vec<(i64, i64, usize)> = Vec::with_capacity(self.groups.len());
+        for g in &self.groups {
+            snap.push((g.band.people(), g.band.hunger, g.region));
+        }
+        // One pass of facts per region, so decisions stay O(neighbours).
+        let mut region_people = [0i64; REGIONS];
+        for &(p, _, r) in &snap {
+            region_people[r] += p;
+        }
         let crowd_of = |r: usize| -> i64 {
             let cap = self.land[r].capacity.max(1);
-            (region_people(r) + 25) * 1000 / cap
+            (region_people[r] + 25) * 1000 / cap
         };
-        for gi in 0..before.len() {
-            let p = before[gi].band.people();
+        // Groups are sorted by (region, people_id, work), so the groups of a
+        // region and work form one contiguous bucket. first_of[k] is the first
+        // group of bucket k = region * 2 + work code. people_id is 0 for this
+        // stage, so the first group of the bucket is the only match.
+        let mut first_of = [usize::MAX; REGIONS * 2];
+        for (gi, g) in self.groups.iter().enumerate() {
+            let k = g.region * 2 + g.work.code() as usize;
+            if first_of[k] == usize::MAX {
+                first_of[k] = gi;
+            }
+        }
+        // Groups created during this pass, per bucket, so a second move to an
+        // empty region joins the first new group, exactly as a full scan would.
+        let mut pushed = [usize::MAX; REGIONS * 2];
+        let mut new_groups = 0;
+        for gi in 0..snap.len() {
+            let (p, hunger_before, i) = snap[gi];
             if p == 0 {
                 continue;
             }
-            let i = before[gi].region;
             // a. the neighbour region with the least crowding and food to give.
             let mut target: Option<usize> = None;
             let mut best_crowd = i64::MAX;
@@ -274,7 +359,7 @@ impl World {
             // b/c/d. is there a reason to go?
             let lonely = p < 25;
             let cap_i = self.land[i].capacity.max(1);
-            let push = before[gi].band.hunger > 100 || region_people(i) * 1000 / cap_i > 700;
+            let push = hunger_before > 100 || region_people[i] * 1000 / cap_i > 700;
             if !lonely && !(push && best_crowd < crowd_of(i) * 8 / 10) {
                 continue;
             }
@@ -300,25 +385,31 @@ impl World {
             self.groups[gi].band.store -= movers.store;
             // h. put them into region j: into a group of the same work if one
             //    exists, else a new group of the same work.
-            let dst = self.groups.iter().position(|g| {
-                g.region == j && g.work == src_work && g.people_id == src_people
-            });
+            let k = j * 2 + src_work.code() as usize;
+            let dst = if first_of[k] != usize::MAX {
+                Some(first_of[k])
+            } else if pushed[k] != usize::MAX {
+                Some(pushed[k])
+            } else {
+                None
+            };
             match dst {
-                Some(k) => {
-                    let np = self.groups[k].band.people() + movers.people();
+                Some(k2) => {
+                    let np = self.groups[k2].band.people() + movers.people();
                     if np > 0 {
-                        self.groups[k].band.hunger = (self.groups[k].band.hunger
-                            * self.groups[k].band.people()
+                        self.groups[k2].band.hunger = (self.groups[k2].band.hunger
+                            * self.groups[k2].band.people()
                             + movers.hunger * movers.people())
                             / np;
                     }
-                    self.groups[k].band.children += movers.children;
-                    self.groups[k].band.adults += movers.adults;
-                    self.groups[k].band.old += movers.old;
-                    self.groups[k].band.store += movers.store;
+                    self.groups[k2].band.children += movers.children;
+                    self.groups[k2].band.adults += movers.adults;
+                    self.groups[k2].band.old += movers.old;
+                    self.groups[k2].band.store += movers.store;
                 }
                 None => {
                     if self.groups.len() < MAX_GROUPS {
+                        let new_idx = self.groups.len();
                         self.groups.push(Group {
                             region: j,
                             people_id: src_people,
@@ -327,24 +418,38 @@ impl World {
                             feelings: self.groups[gi].feelings,
                             recent_deaths: self.groups[gi].recent_deaths,
                         });
+                        pushed[k] = new_idx;
+                        new_groups += 1;
                     }
                 }
             }
         }
-        // keep the array sorted again; indices above stayed valid because
-        // nothing reordered the array inside the loop.
-        self.groups.sort();
-        // groups that emptied out leave.
-        let mut empty: Vec<usize> = Vec::new();
-        for gi in 0..self.groups.len() {
-            if self.groups[gi].band.people() == 0 {
-                empty.push(gi);
+        // Only groups created in this pass can be out of order: every other
+        // group kept its sort key (band changes are not part of the key).
+        // A pushed group's key cannot match an existing group's, so binary
+        // insertion gives exactly what a stable sort would.
+        if new_groups > 0 {
+            let base = self.groups.len() - new_groups;
+            let fresh: Vec<Group> = self.groups.drain(base..).collect();
+            for g in fresh {
+                let pos = match self.groups.binary_search(&g) {
+                    Ok(idx) => idx + 1,
+                    Err(pos) => pos,
+                };
+                self.groups.insert(pos, g);
             }
         }
-        for &gi in empty.iter().rev() {
-            self.ledger.spoiled += self.groups[gi].band.store;
-            self.groups.remove(gi);
+        // groups that emptied out leave, their last food rots. One compaction
+        // pass replaces the repeated removals.
+        let mut keep: Vec<Group> = Vec::with_capacity(self.groups.len());
+        for g in self.groups.drain(..) {
+            if g.band.people() == 0 {
+                self.ledger.spoiled += g.band.store;
+            } else {
+                keep.push(g);
+            }
         }
+        self.groups = keep;
     }
 
     /// A fingerprint of the whole world.

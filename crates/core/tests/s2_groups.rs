@@ -23,12 +23,44 @@ fn group(region: usize, work: Work, children: i64) -> Group {
 fn starting_world_has_groups_on_land() {
     for seed in 1..=5 {
         let w = World::new(seed);
-        assert!((2..=4).contains(&w.groups.len()));
-        assert_eq!(w.people(), 125 * w.groups.len() as i64);
-        for g in &w.groups {
-            assert!(w.land[g.region].kind != Kind::Water);
+        // Every start region holds a hunter and a gatherer group.
+        assert!((4..=8).contains(&w.groups.len()));
+        let mut regions: Vec<usize> = w.groups.iter().map(|g| g.region).collect();
+        regions.sort_unstable();
+        regions.dedup();
+        assert_eq!(w.groups.len(), regions.len() * 2);
+        assert_eq!(w.people(), 125 * regions.len() as i64);
+        for r in &regions {
+            let has_h = w.groups.iter().any(|g| g.region == *r && g.work == Work::Hunter);
+            let has_g = w.groups.iter().any(|g| g.region == *r && g.work == Work::Gatherer);
+            assert!(has_h && has_g, "seed {seed} region {r} lacks a kind");
+            assert!(w.land[*r].kind != Kind::Water);
         }
         assert!(w.groups.windows(2).all(|x| x[0].region <= x[1].region));
+    }
+}
+
+#[test]
+fn both_kinds_survive_200_years() {
+    for seed in 1..=4 {
+        let mut w = World::new(seed);
+        for _ in 0..52 * 200 {
+            w.step();
+        }
+        let hunters = w
+            .groups
+            .iter()
+            .filter(|g| g.work == Work::Hunter && g.band.people() > 0)
+            .count();
+        let gatherers = w
+            .groups
+            .iter()
+            .filter(|g| g.work == Work::Gatherer && g.band.people() > 0)
+            .count();
+        assert!(
+            hunters > 0 && gatherers > 0,
+            "seed {seed} after 200 years: {hunters} hunters, {gatherers} gatherers"
+        );
     }
 }
 

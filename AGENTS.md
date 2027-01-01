@@ -10,6 +10,7 @@ A world that lives by itself while the user watches like a god. Plain Rust core,
 - Stages 2 to 8: each file gives goals, rules and starting numbers. Plan the details yourself, write your own
   tests, and tune the numbers until the "Done when" list is true.
 - After each task: tick it in `docs/PROGRESS.md`, add one line of notes, commit, push.
+- After changing rules on purpose, always run `./same.sh --save` and commit `fingerprints.txt`.
 - If something keeps failing, try a different approach. Ask the user only when you are really stuck
   or a decision is theirs. At the two points marked ASK THE USER, show results and wait.
 

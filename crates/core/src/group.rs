@@ -68,8 +68,11 @@ fn add_band(dst: &mut Band, src: &Band) {
 /// Merge groups under 20 people into a similar one: same region, same people,
 /// same work. `groups` must be sorted; the result stays sorted.
 pub fn merge_small(groups: &mut Vec<Group>) {
-    let mut out: Vec<Group> = Vec::with_capacity(groups.len());
-    let mut i = 0;
+    // In place: a bucket emits at most as many groups as it consumes, so a
+    // write index never passes the read index. The emitted order is the same
+    // as building a new vector: groups of 20+ people in order, then merged.
+    let mut w = 0usize;
+    let mut i = 0usize;
     while i < groups.len() {
         let mut j = i + 1;
         while j < groups.len()
@@ -80,7 +83,8 @@ pub fn merge_small(groups: &mut Vec<Group>) {
             j += 1;
         }
         if j - i == 1 {
-            out.push(groups[i].clone());
+            groups[w] = groups[i].clone();
+            w += 1;
             i = j;
             continue;
         }
@@ -99,11 +103,13 @@ pub fn merge_small(groups: &mut Vec<Group>) {
             if groups[k].band.people() < 20 {
                 add_band(&mut merged.band, &groups[k].band);
             } else {
-                out.push(groups[k].clone());
+                groups[w] = groups[k].clone();
+                w += 1;
             }
         }
-        out.push(merged);
+        groups[w] = merged;
+        w += 1;
         i = j;
     }
-    *groups = out;
+    groups.truncate(w);
 }
