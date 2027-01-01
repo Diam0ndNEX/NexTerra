@@ -6,13 +6,14 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use crate::dials::Dials;
 use crate::feelings::Feelings;
 use crate::group::{Group, Work};
 use crate::land::REGIONS;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 3";
+pub const HEADER: &str = "nexterra 4";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -78,6 +79,22 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     for i in 0..REGIONS {
         out.push_str(&format!("{}\n", w.wild[i]));
     }
+    // The dials of every people: one line per dial, value and speed used.
+    out.push_str(&format!("{}\n", w.dials.len()));
+    for d in &w.dials {
+        for dial in [
+            &d.save_food,
+            &d.move_early,
+            &d.protest,
+            &d.obey,
+            &d.trust_leader,
+            &d.trust_strangers,
+            &d.share_food,
+            &d.courage,
+        ] {
+            out.push_str(&format!("{} {}\n", dial.value, dial.used));
+        }
+    }
     fs::write(&tmp, out)?;
     fs::rename(&tmp, path)?;
     Ok(())
@@ -134,6 +151,33 @@ pub fn load(path: &Path) -> io::Result<World> {
     for i in 0..REGIONS {
         w.wild[i] = parse_i64(cols(lines.next(), 1)?[0])?;
     }
+    let n_peoples = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
+    if n_peoples == 0 {
+        return Err(invalid());
+    }
+    let mut dials: Vec<Dials> = Vec::with_capacity(n_peoples);
+    for _ in 0..n_peoples {
+        let mut d = Dials::new(500);
+        for dial in [
+            &mut d.save_food,
+            &mut d.move_early,
+            &mut d.protest,
+            &mut d.obey,
+            &mut d.trust_leader,
+            &mut d.trust_strangers,
+            &mut d.share_food,
+            &mut d.courage,
+        ] {
+            let c = cols(lines.next(), 2)?;
+            dial.value = parse_i64(c[0])?;
+            dial.used = parse_i64(c[1])?;
+            if dial.value < 0 || dial.value > 1000 || dial.used < 0 {
+                return Err(invalid());
+            }
+        }
+        dials.push(d);
+    }
+    w.dials = dials;
     if lines.next().is_some() {
         return Err(invalid());
     }

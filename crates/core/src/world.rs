@@ -2,6 +2,7 @@
 //! Stage 2: one band per region is replaced by groups (people, work, region).
 //! Every good has a ledger entry, so nothing appears or vanishes unseen.
 
+use crate::dials::Dials;
 use crate::feelings::Feelings;
 use crate::group::{merge_small, Group, Work};
 use crate::land::{generate, Region, REGIONS};
@@ -31,6 +32,8 @@ pub struct World {
     pub land: Vec<Region>,
     pub wild: Vec<i64>,
     pub groups: Vec<Group>,
+    /// One set of dials per people, indexed by people_id.
+    pub dials: Vec<Dials>,
     pub ledger: Ledger,
 }
 
@@ -102,7 +105,9 @@ impl World {
         let mut ledger = Ledger::default();
         ledger.start_people = groups.iter().map(|g| g.band.people()).sum();
         ledger.start_food = groups.iter().map(|g| g.band.store).sum();
-        World { seed, tick: 0, wetness: 1000, land, wild, groups, ledger }
+        // One people for now; every dial starts neutral and tunable.
+        let dials = vec![Dials::new(500)];
+        World { seed, tick: 0, wetness: 1000, land, wild, groups, dials, ledger }
     }
 
     pub fn people(&self) -> i64 {
@@ -153,6 +158,10 @@ impl World {
     pub fn step(&mut self) {
         if self.tick % 52 == 0 {
             self.wetness = next_wetness(self.wetness, self.seed, self.year());
+            // New year: every dial's speed budget resets.
+            for d in self.dials.iter_mut() {
+                d.new_year();
+            }
         }
         // a. wild food grows in every region. A region already at its fullest
         //    stays there (grown >= full, so min keeps full), so it can be
@@ -479,6 +488,13 @@ impl World {
             ];
             for v in vals {
                 h = draw(h, v as u64, gi as u64, 2);
+            }
+        }
+        // The dials are part of the history too.
+        for (di, d) in self.dials.iter().enumerate() {
+            let vals = d.values();
+            for (k, v) in vals.iter().enumerate() {
+                h = draw(h, *v as u64, di as u64 * 8 + k as u64, 3);
             }
         }
         h

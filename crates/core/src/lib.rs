@@ -6,4 +6,5 @@ pub mod people;
 pub mod world;
 pub mod feelings;
 pub mod group;
+pub mod dials;
 pub mod save;
