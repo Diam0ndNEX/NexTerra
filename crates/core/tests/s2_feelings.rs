@@ -81,13 +81,24 @@ fn anger_rises_when_neighbours_are_better_fed() {
     for _ in 0..52 * 20 {
         w.step();
     }
-    // Find a group whose neighbour region is also inhabited.
+    // Find a group whose neighbour regions hold at least two inhabited
+    // groups: the anger target is (own hunger - neighbours' average)
+    // times two, and with one neighbour the average folds the group's
+    // own hunger back in and nothing rises.
     let gi = (0..w.groups.len()).find(|&gi| {
         let region = w.groups[gi].region;
-        w.groups[gi].band.people() > 0
-            && w.land[region].neighbors.iter().any(|&j| {
-                w.groups.iter().any(|g| g.region == j && g.band.people() > 0)
-            })
+        if w.groups[gi].band.people() == 0 {
+            return false;
+        }
+        let mut n = 0;
+        for &j in &w.land[region].neighbors {
+            n += w
+                .groups
+                .iter()
+                .filter(|g| g.region == j && g.band.people() > 0)
+                .count();
+        }
+        n >= 2
     });
     let gi = match gi {
         Some(gi) => gi,

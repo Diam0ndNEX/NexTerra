@@ -89,10 +89,17 @@ fn island_peoples_discover_boats_through_the_knowledge_system() {
                 }
             }
         }
-        // The route matrix agrees with the boat flags: when any people
-        // has boats, the matrix was built with them.
+        // The route matrix agrees with the boat flags and the cleared
+        // forests: when any people has boats, the matrix was built with
+        // them, and a cleared forest counts as grass.
         let any = w.boats.iter().any(|&b| b);
-        let fresh = routes::build(&w.land, any);
+        let mut eff = w.land.clone();
+        for i in 0..REGIONS {
+            if w.cleared[i] && eff[i].kind == Kind::Forest {
+                eff[i].kind = Kind::Grass;
+            }
+        }
+        let fresh = routes::build(&eff, any);
         assert_eq!(w.routes, fresh, "seed {seed}: matrix and boats disagree");
     }
 }

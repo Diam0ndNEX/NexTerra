@@ -9,8 +9,9 @@
 #             desert, coast (touches water), or island (home land
 #             mass smaller than thirty regions).
 #   work      which work practises it: h (hunter), g (gatherer),
-#             b (both). Every discovery has a practitioner so the
-#             tree flows; later stages may remap to new works.
+#             f (farmer), or b (both). Every discovery has a
+#             practitioner so the tree flows. S3.5 remapped the
+#             farming tree (23-28) to farmers.
 #   min_people the people's head count this discovery needs.
 #
 # A skill grows with use and contact and shrinks when few people
@@ -38,12 +39,12 @@
 20|nets|2,19|coast|g|20
 21|ocean_voyage|18,20|coast|g|60
 22|planting||grass|g|0
-23|irrigation|22|grass|g|40
-24|grain_store|3,22|none|g|30
-25|plough|1,22|grass|h|50
-26|taming||grass|h|0
-27|herding|26|grass|h|20
-28|dairy|27|none|g|40
+23|irrigation|22|grass|f|40
+24|grain_store|3,22|none|f|30
+25|plough|1,22|grass|f|50
+26|taming||grass|f|0
+27|herding|26|grass|f|20
+28|dairy|27|none|f|40
 29|wool_clothing|28,4|none|g|60
 30|counting||none|g|0
 31|writing|30|none|g|40

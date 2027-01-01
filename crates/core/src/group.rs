@@ -12,6 +12,10 @@ use std::cmp::Ordering;
 pub enum Work {
     Hunter,
     Gatherer,
+    /// S3.5: farming. Farmers are bound to their region: they do not
+    /// join the free-for-all migration, and they raise the capacity
+    /// of the region they work.
+    Farmer,
 }
 
 impl Work {
@@ -19,15 +23,18 @@ impl Work {
         match self {
             Work::Hunter => 0,
             Work::Gatherer => 1,
+            Work::Farmer => 2,
         }
     }
 
     /// How much one group of `adults` adults can harvest this week.
-    /// Hunters bring meat in every season; gatherers get more in summer.
+    /// Hunters bring meat in every season; gatherers get more in summer;
+    /// farmers work enriched land and bring in far more.
     pub fn harvest_cap(&self, adults: i64, season: i64) -> i64 {
         match self {
             Work::Hunter => adults * 24,
             Work::Gatherer => adults * 24 * season / 1000,
+            Work::Farmer => adults * 60 * season / 1000,
         }
     }
 }

@@ -18,10 +18,9 @@ use crate::memory::{Memories, Memory, MAX_MEMORIES};
 use crate::goods;
 use crate::knowledge;
 use crate::people::Band;
-use crate::routes;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 12";
+pub const HEADER: &str = "nexterra 13";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -47,6 +46,7 @@ fn parse_work(s: &str) -> io::Result<Work> {
     match s {
         "0" => Ok(Work::Hunter),
         "1" => Ok(Work::Gatherer),
+        "2" => Ok(Work::Farmer),
         _ => Err(invalid()),
     }
 }
@@ -108,6 +108,16 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     }
     for i in 0..REGIONS {
         out.push_str(&goods::line(&w.stocks[i]));
+    }
+    // S3.5: soil wear and cleared forests, one line per region:
+    // wear (0 to 1000) and the cleared flag. Kept right after the
+    // stocks so the event log still ends the file.
+    for i in 0..REGIONS {
+        out.push_str(&format!(
+            "{} {}\n",
+            w.wear[i],
+            if w.cleared[i] { 1 } else { 0 }
+        ));
     }
     // The dials of every people: one line per dial, value and speed used.
     out.push_str(&format!("{}\n", w.dials.len()));
@@ -335,6 +345,22 @@ pub fn load(path: &Path) -> io::Result<World> {
     }
     w.deposits = deposits;
     w.stocks = stocks;
+    // S3.5: soil wear and cleared forests, one line per region. Read
+    // right after the stocks, matching the save layout, so the event
+    // log (which ends the file and is read until the end) stays intact.
+    let mut wear: Vec<i64> = Vec::with_capacity(REGIONS);
+    let mut cleared: Vec<bool> = Vec::with_capacity(REGIONS);
+    for _ in 0..REGIONS {
+        let c = cols(lines.next(), 2)?;
+        let wv = parse_i64(c[0])?;
+        if wv < 0 || wv > 1000 || (c[1] != "0" && c[1] != "1") {
+            return Err(invalid());
+        }
+        wear.push(wv);
+        cleared.push(c[1] == "1");
+    }
+    w.wear = wear;
+    w.cleared = cleared;
     let n_peoples = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
     if n_peoples == 0 {
         return Err(invalid());
@@ -568,9 +594,6 @@ pub fn load(path: &Path) -> io::Result<World> {
     for t in 0..n_peoples {
         w.boats[t] = w.made[t][knowledge::BOATS];
     }
-    if w.boats.iter().any(|&b| b) {
-        w.routes = routes::build(&w.land, true);
-    }
     // The event log: the next permanent id, then one line per event.
     let next_id = parse_i64(cols(lines.next(), 1)?[0])?;
     if next_id < 0 {
@@ -618,6 +641,11 @@ pub fn load(path: &Path) -> io::Result<World> {
         return Err(invalid());
     }
     w.events = EventLog { events, next_id };
+    // The derived farm state and the route matrix follow from the
+    // loaded groups, made flags, land and cleared forests, so a loaded
+    // world is immediately as consistent as a stepped one.
+    w.farm_derive();
+    w.rebuild_routes();
     w.rebuild_event_caches();
     if lines.next().is_some() {
         return Err(invalid());

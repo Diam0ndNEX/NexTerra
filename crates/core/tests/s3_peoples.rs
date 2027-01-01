@@ -65,6 +65,7 @@ fn every_world_starts_thirty_far_apart_peoples() {
         for t in 0..30usize {
             let mut hunters = 0;
             let mut gatherers = 0;
+            let mut farmers = 0;
             let mut people = 0;
             for g in w.groups.iter() {
                 if g.people_id != t {
@@ -74,10 +75,12 @@ fn every_world_starts_thirty_far_apart_peoples() {
                 match g.work {
                     Work::Hunter => hunters += 1,
                     Work::Gatherer => gatherers += 1,
+                    Work::Farmer => farmers += 1,
                 }
             }
             assert_eq!(hunters, 1, "seed {seed} tribe {t}: hunter groups");
             assert_eq!(gatherers, 1, "seed {seed} tribe {t}: gatherer groups");
+            assert_eq!(farmers, 0, "seed {seed} tribe {t}: farmers at start");
             assert_eq!(people, 150, "seed {seed} tribe {t}: people");
         }
         assert!(w.balanced(), "seed {seed}: books unbalanced at start");

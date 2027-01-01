@@ -223,7 +223,7 @@ fn bad_learning_lines_are_rejected() {
     // deposits, stocks, peoples, dials, leaders, memories.
     let n_groups: usize = lines[6].parse().unwrap();
     let mut i = 7 + n_groups;
-    i += 3 * nexterra_core::land::REGIONS;
+    i += 4 * nexterra_core::land::REGIONS;
     let n_peoples: usize = lines[i].parse().unwrap();
     i += 1 + n_peoples * 8;
     // The leaders section: one line per people, plus eight dial lines

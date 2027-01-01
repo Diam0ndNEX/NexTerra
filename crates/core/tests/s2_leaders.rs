@@ -233,7 +233,7 @@ fn bad_leader_lines_are_rejected() {
     // goods-ledger lines, group count, groups, wild, deposits,
     // stocks, peoples, dials.
     let n_groups: usize = lines[6].parse().unwrap();
-    let mut i = 7 + n_groups + 3 * nexterra_core::land::REGIONS;
+    let mut i = 7 + n_groups + 4 * nexterra_core::land::REGIONS;
     let n_peoples: usize = lines[i].parse().unwrap();
     i += 1 + n_peoples * 8;
     // The leader line of the first people: corrupt trait 0.

@@ -89,6 +89,19 @@ pub struct World {
     /// What every region holds of every good, extracted from its
     /// deposits and spent from. Saved and hashed.
     pub stocks: Vec<[i64; goods::N]>,
+    /// Soil wear per region, 0 to 1000: a region under farmers wears
+    /// out, a fallow region recovers. Saved and hashed.
+    pub wear: Vec<i64>,
+    /// A forest region that farmers cleared: it counts as grass for
+    /// farming and for travel. Saved and hashed.
+    pub cleared: Vec<bool>,
+    /// Which regions a Farmer group works, derived weekly from the
+    /// groups. Not saved.
+    pub farmed: Vec<bool>,
+    /// The farming multiplier of every region, 5 to 20: what the
+    /// peoples farming it raised its land with. Derived weekly.
+    /// Not saved.
+    pub farm_mult: Vec<i64>,
     pub groups: Vec<Group>,
     /// One set of dials per people, indexed by people_id.
     pub dials: Vec<Dials>,
@@ -117,6 +130,120 @@ fn fullest(r: &Region) -> i64 {
 }
 
 impl World {
+    /// S3.5: the effective capacity of a region. Farming raises it 5
+    /// to 20 times; soil wear cuts the rise back, so a fully worn farm
+    /// yields its base capacity again. A region no farmer works has
+    /// its base capacity.
+    pub fn capacity_eff(&self, i: usize) -> i64 {
+        if !self.farmed[i] {
+            return self.land[i].capacity;
+        }
+        let mult = self.farm_mult[i];
+        self.land[i].capacity * (1000 + (mult - 1) * (1000 - self.wear[i])) / 1000
+    }
+
+    /// S3.5: the fullest wild food a region can hold, farming included.
+    pub fn farm_fullest(&self, i: usize) -> i64 {
+        self.capacity_eff(i) * 10 * 12
+    }
+
+    /// S3.5: a region is farmable when it is bare grass, or a forest
+    /// that farmers cleared.
+    pub fn farmable(&self, i: usize) -> bool {
+        self.land[i].capacity > 0
+            && (self.land[i].kind == Kind::Grass
+                || (self.land[i].kind == Kind::Forest && self.cleared[i]))
+    }
+
+    /// S3.5: derive which regions a Farmer group works (farmed) and
+    /// the multiplier those regions gained (farm_mult: five for
+    /// planting, five more for each of irrigation, grain_store and
+    /// plough that any people farming the region has made, at most
+    /// twenty), from the groups and the made flags. Soil wear is not
+    /// touched, so a loaded world can rebuild this derived state.
+    pub fn farm_derive(&mut self) {
+        let n = self.dials.len();
+        let mut farmed = vec![false; REGIONS];
+        let mut farm_people = vec![0u64; REGIONS];
+        for g in &self.groups {
+            if g.work == Work::Farmer && g.band.people() > 0 {
+                farmed[g.region] = true;
+                farm_people[g.region] |= 1u64 << g.people_id;
+            }
+        }
+        // The three farming upgrades, as a three-bit mask per people.
+        let mut upgrade = vec![0u64; n];
+        for t in 0..n {
+            let mut m = 0u64;
+            if self.made[t][knowledge::IRRIGATION] {
+                m |= 1;
+            }
+            if self.made[t][knowledge::GRAIN_STORE] {
+                m |= 2;
+            }
+            if self.made[t][knowledge::PLOUGH] {
+                m |= 4;
+            }
+            upgrade[t] = m;
+        }
+        let mut farm_mult = vec![5i64; REGIONS];
+        for i in 0..REGIONS {
+            if !farmed[i] {
+                continue;
+            }
+            let mut m = 0u64;
+            let mut pm = farm_people[i];
+            while pm != 0 {
+                let t = pm.trailing_zeros() as usize;
+                pm &= pm - 1;
+                m |= upgrade[t];
+            }
+            farm_mult[i] = (5 + 5 * m.count_ones() as i64).min(20);
+        }
+        self.farmed = farmed;
+        self.farm_mult = farm_mult;
+    }
+
+    /// S3.5: one weekly farm pass. Derive the farm state, then wear
+    /// the soil: one a week under farmers, one a week fallow, clamped
+    /// to 0..1000.
+    pub fn farm_refresh(&mut self) {
+        self.farm_derive();
+        // Soil wear: farmed regions wear out, fallow regions recover.
+        for i in 0..REGIONS {
+            if self.farmed[i] {
+                self.wear[i] = (self.wear[i] + 1).min(1000);
+            } else if self.wear[i] > 0 {
+                self.wear[i] -= 1;
+            }
+        }
+    }
+
+    /// Rebuild the travel cost matrix from the current land, with
+    /// cleared forests counting as grass, and the current boat flags.
+    pub fn rebuild_routes(&mut self) {
+        let any_boats = self.boats.iter().any(|&b| b);
+        if self.cleared.iter().any(|&c| c) {
+            let mut eff = self.land.clone();
+            for i in 0..REGIONS {
+                if self.cleared[i] && eff[i].kind == Kind::Forest {
+                    eff[i].kind = Kind::Grass;
+                }
+            }
+            self.routes = routes::build(&eff, any_boats);
+        } else {
+            self.routes = routes::build(&self.land, any_boats);
+        }
+    }
+
+    /// Wild food growing in region i this week.
+    pub fn yield_now(&self, i: usize) -> i64 {
+        let mut y = self.capacity_eff(i) * 10;
+        y = y * season(self.tick) / 1000;
+        y = y * self.wetness / 1000;
+        y = y * local_wetness(self.seed, self.year(), i) / 1000;
+        y
+    }
     pub fn new(seed: u64) -> World {
         let land = generate(seed);
         let wild = land.iter().map(fullest).collect();
@@ -273,6 +400,10 @@ impl World {
             discoveries,
             deposits,
             stocks,
+            wear: vec![0; REGIONS],
+            cleared: vec![false; REGIONS],
+            farmed: vec![false; REGIONS],
+            farm_mult: vec![5; REGIONS],
             groups,
             dials,
             leaders: vec![None; homes.len()],
@@ -384,17 +515,11 @@ impl World {
             })
     }
 
-    /// Wild food growing in region i this week.
-    pub fn yield_now(&self, i: usize) -> i64 {
-        let mut y = self.land[i].capacity * 10;
-        y = y * season(self.tick) / 1000;
-        y = y * self.wetness / 1000;
-        y = y * local_wetness(self.seed, self.year(), i) / 1000;
-        y
-    }
-
     /// One week of the world.
     pub fn step(&mut self) {
+        // S3.5: the farm state the weekly pass reads — which regions a
+        // Farmer group works, their multiplier, and soil wear.
+        self.farm_refresh();
         if self.tick % 52 == 0 {
             self.wetness = next_wetness(self.wetness, self.seed, self.year());
             // New year: learning compares the year's results and applies
@@ -418,11 +543,32 @@ impl World {
                 // so they are rebuilt from what stands.
                 self.rebuild_event_caches();
             }
+            // S3.5: every Farmer group clears one neighbouring forest
+            // it has not cleared yet. A cleared forest counts as grass,
+            // for farming and for travel.
+            let mut cleared_any = false;
+            for gi in 0..self.groups.len() {
+                let g = &self.groups[gi];
+                if g.work != Work::Farmer || g.band.people() == 0 {
+                    continue;
+                }
+                let i = g.region;
+                for &j in &self.land[i].neighbors {
+                    if self.land[j].kind == Kind::Forest && !self.cleared[j] {
+                        self.cleared[j] = true;
+                        cleared_any = true;
+                        break;
+                    }
+                }
+            }
+            if cleared_any {
+                self.routes_dirty = true;
+            }
             // Routes are rebuilt at most once a year, and only when
-            // something set the dirty flag.
+            // something set the dirty flag. Cleared forests count as
+            // grass for the rebuild, so the change is real.
             if self.routes_dirty {
-                let any_boats = self.boats.iter().any(|&b| b);
-                self.routes = routes::build(&self.land, any_boats);
+                self.rebuild_routes();
                 self.routes_dirty = false;
             }
         }
@@ -430,7 +576,7 @@ impl World {
         //    stays there (grown >= full, so min keeps full), so it can be
         //    skipped without changing anything.
         for i in 0..REGIONS {
-            let full = fullest(&self.land[i]);
+            let full = self.farm_fullest(i);
             if self.wild[i] >= full {
                 continue;
             }
@@ -477,6 +623,8 @@ impl World {
             let (w_want, s_want) = match g.work {
                 Work::Hunter => (15i64, 0i64),
                 Work::Gatherer => (5, 10),
+                // A farming hearth burns wood like any settled one.
+                Work::Farmer => (5, 10),
             };
             let w_take = w_want.min(self.deposits[i][goods::WOOD]).max(0);
             self.deposits[i][goods::WOOD] -= w_take;
@@ -616,6 +764,11 @@ impl World {
         if std::env::var_os("NEX_SKIP_KNOWLEDGE").is_none() {
             self.knowledge_week();
         }
+        // S3.5: sync the derived farm state with the groups as they now
+        // stand. Work switched and migration ran inside this step, so
+        // the farm state derived at the top is a week behind; a saved
+        // world must carry the derived state a loaded world recomputes.
+        self.farm_derive();
         self.tick += 1;
     }
 
@@ -633,12 +786,14 @@ impl World {
         let mut adults = vec![0i64; n];
         let mut work_h = vec![false; n];
         let mut work_g = vec![false; n];
+        let mut work_f = vec![false; n];
         let mut home = vec![usize::MAX; n];
         for g in &self.groups {
             adults[g.people_id] += g.band.adults;
             match g.work {
                 Work::Hunter => work_h[g.people_id] = true,
                 Work::Gatherer => work_g[g.people_id] = true,
+                Work::Farmer => work_f[g.people_id] = true,
             }
             if home[g.people_id] == usize::MAX {
                 home[g.people_id] = g.region;
@@ -717,6 +872,7 @@ impl World {
                     knowledge::WorkReq::None => false,
                     knowledge::WorkReq::Hunter => work_h[t],
                     knowledge::WorkReq::Gatherer => work_g[t],
+                    knowledge::WorkReq::Farmer => work_f[t],
                     knowledge::WorkReq::Both => work_h[t] || work_g[t],
                 };
                 let mut delta: i32 = 0;
@@ -747,32 +903,72 @@ impl World {
         }
     }
 
-    /// Every fourth week: a group switches work when the other kind feeds
-    /// better in the same region — their hunger is at least 100 lower.
+    /// Every fourth week: a group switches work when another kind feeds
+    /// better in the same region — their hunger is at least 100 higher.
+    /// Farmers never switch back: farming is a commitment. And a people
+    /// that made planting turns its gatherer groups in farmable regions
+    /// into farmers (S3.5).
     fn switch_work(&mut self) {
-        // One pass of facts: hunger sum and group count per region and work.
-        let mut sum = [0i64; REGIONS * 2];
-        let mut n = [0i64; REGIONS * 2];
+        // One pass of facts: hunger sum and group count per region and
+        // work, over the three works; and which regions are farmable.
+        let mut sum = [0i64; REGIONS * 3];
+        let mut n = [0i64; REGIONS * 3];
         for g in &self.groups {
             if g.band.people() > 0 {
-                let k = g.region * 2 + g.work.code() as usize;
+                let k = g.region * 3 + g.work.code() as usize;
                 sum[k] += g.band.hunger;
                 n[k] += 1;
             }
         }
+        let farmable: Vec<bool> = (0..REGIONS)
+            .map(|i| {
+                self.land[i].capacity > 0
+                    && (self.land[i].kind == Kind::Grass
+                        || (self.land[i].kind == Kind::Forest && self.cleared[i]))
+            })
+            .collect();
         let mut changed = false;
         for g in &mut self.groups {
             if g.band.people() == 0 {
                 continue;
             }
-            let other = 1 - g.work.code() as usize;
-            let k = g.region * 2 + other;
-            if n[k] == 0 {
+            // S3.5: the planting discovery turns gatherers into farmers
+            // when their region is farmable. Farmers never switch back.
+            if g.work == Work::Gatherer
+                && self.made[g.people_id][knowledge::PLANTING]
+                && farmable[g.region]
+            {
+                g.work = Work::Farmer;
+                changed = true;
                 continue;
             }
-            let other_hunger = sum[k] / n[k];
-            if other_hunger + 100 < g.band.hunger {
-                g.work = if other == 0 { Work::Hunter } else { Work::Gatherer };
+            if g.work == Work::Farmer {
+                continue;
+            }
+            // Hunters and gatherers: switch when the other kind of work
+            // feeds at least 100 better in the same region.
+            let mut best = i64::MAX;
+            let mut best_work = usize::MAX;
+            for other in 0..2 {
+                if other == g.work.code() as usize {
+                    continue;
+                }
+                let k = g.region * 3 + other;
+                if n[k] == 0 {
+                    continue;
+                }
+                let hunger = sum[k] / n[k];
+                if hunger < best {
+                    best = hunger;
+                    best_work = other;
+                }
+            }
+            if best_work != usize::MAX && best + 100 < g.band.hunger {
+                g.work = if best_work == 0 {
+                    Work::Hunter
+                } else {
+                    Work::Gatherer
+                };
                 changed = true;
             }
         }
@@ -861,35 +1057,47 @@ impl World {
         for &(p, _, r) in &snap {
             region_people[r] += p;
         }
+        // S3.5: the effective capacity of every region, farming and
+        // wear included, computed once for the pass.
+        let mut cap_eff = [0i64; REGIONS];
+        for i in 0..REGIONS {
+            cap_eff[i] = self.capacity_eff(i).max(1);
+        }
         let crowd_of = |r: usize| -> i64 {
-            let cap = self.land[r].capacity.max(1);
-            (region_people[r] + 25) * 1000 / cap
+            (region_people[r] + 25) * 1000 / cap_eff[r]
         };
         // Groups are sorted by (region, people_id, work), so the groups of a
         // region and work form one contiguous bucket. first_of[k] is the first
-        // group of bucket k = region * 2 + work code. people_id is 0 for this
+        // group of bucket k = region * 3 + work code. people_id is 0 for this
         // stage, so the first group of the bucket is the only match.
-        let mut first_of = [usize::MAX; REGIONS * 2];
+        let mut first_of = [usize::MAX; REGIONS * 3];
         for (gi, g) in self.groups.iter().enumerate() {
-            let k = g.region * 2 + g.work.code() as usize;
+            let k = g.region * 3 + g.work.code() as usize;
             if first_of[k] == usize::MAX {
                 first_of[k] = gi;
             }
         }
         // Groups created during this pass, per bucket, so a second move to an
         // empty region joins the first new group, exactly as a full scan would.
-        let mut pushed = [usize::MAX; REGIONS * 2];
+        let mut pushed = [usize::MAX; REGIONS * 3];
         let mut new_groups = 0;
         for gi in 0..snap.len() {
             let (p, hunger_before, i) = snap[gi];
             if p == 0 {
                 continue;
             }
-            // a. the neighbour region with the least crowding and food to give.
+            // S3.5: farmers are bound to the place. They only ever move
+            // to a farmable neighbour, and only under pressure.
+            let is_farmer = self.groups[gi].work == Work::Farmer;
+            // a. the neighbour region with the least crowding and food to
+            //    give; farmers may go only to farmable ground.
             let mut target: Option<usize> = None;
             let mut best_crowd = i64::MAX;
             for &j in &self.land[i].neighbors {
                 if self.land[j].capacity <= 0 {
+                    continue;
+                }
+                if is_farmer && !self.farmable(j) {
                     continue;
                 }
                 let c = crowd_of(j);
@@ -906,13 +1114,24 @@ impl World {
             let lonely = p < 25;
             // A group that chose to move goes even without crowding.
             let wants_move = self.groups[gi].choice.action == Action::Move;
-            let cap_i = self.land[i].capacity.max(1);
-            let push = hunger_before > 100 || region_people[i] * 1000 / cap_i > 700;
-            if !lonely && !wants_move && !(push && best_crowd < crowd_of(i) * 8 / 10) {
+            let push = hunger_before > 100 || region_people[i] * 1000 / cap_eff[i] > 700;
+            // S3.5: farmers are bound. Hunger and crowding make them
+            // spread to a farmable neighbour (the scan above already
+            // limits them to farmable ground); loneliness and a mere
+            // wish to move never do. Where no farmable neighbour
+            // stands, they endure — that is the price of the binding.
+            if is_farmer {
+                if !push {
+                    continue;
+                }
+            } else if !lonely && !wants_move && !(push && best_crowd < crowd_of(i) * 8 / 10) {
                 continue;
             }
-            // e. not lonely groups only move sometimes.
-            if !lonely && !wants_move && draw(self.seed, 20, self.tick, i as u64) % 4 != 0 {
+            // e. not lonely groups only move sometimes. Farmers under
+            // pressure move every pass; their need is real.
+            if !lonely && !wants_move && !is_farmer
+                && draw(self.seed, 20, self.tick, i as u64) % 4 != 0
+            {
                 continue;
             }
             // f. the movers, taken from the real group as it is now.
@@ -934,7 +1153,7 @@ impl World {
             self.groups[gi].band.store -= movers.store;
             // h. put them into region j: into a group of the same work if one
             //    exists, else a new group of the same work.
-            let k = j * 2 + src_work.code() as usize;
+            let k = j * 3 + src_work.code() as usize;
             let dst = if first_of[k] != usize::MAX {
                 Some(first_of[k])
             } else if pushed[k] != usize::MAX {
@@ -1489,6 +1708,11 @@ impl World {
                     48,
                 );
             }
+        }
+        // S3.5: soil wear and cleared forests are part of the history.
+        for i in 0..REGIONS {
+            h = draw(h, self.wear[i] as u64, i as u64, 49);
+            h = draw(h, self.cleared[i] as u64, i as u64, 50);
         }
         h
     }

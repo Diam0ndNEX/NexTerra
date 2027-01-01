@@ -23,6 +23,8 @@ pub enum WorkReq {
     None,
     Hunter,
     Gatherer,
+    /// S3.5: the discovery belongs to farmers.
+    Farmer,
     Both,
 }
 
@@ -47,6 +49,14 @@ pub const STONE_TOOLS: usize = 1;
 /// S3.2b gave island peoples boats as a plain rule; the knowledge
 /// system now owns the discovery, and this is its first entry.
 pub const BOATS: usize = 17;
+/// The id of the planting discovery: the entry to farming (S3.5).
+pub const PLANTING: usize = 22;
+/// The ids of the farming upgrades: each one any people farming a
+/// region has made raises that region's capacity by five more, up to
+/// twenty in all (S3.5).
+pub const IRRIGATION: usize = 23;
+pub const GRAIN_STORE: usize = 24;
+pub const PLOUGH: usize = 25;
 
 /// Skill rates per week.
 pub const USE_RATE: i32 = 3;
@@ -92,6 +102,7 @@ pub fn table() -> Vec<Discovery> {
         let work = match f[4] {
             "h" => WorkReq::Hunter,
             "g" => WorkReq::Gatherer,
+            "f" => WorkReq::Farmer,
             "b" => WorkReq::Both,
             other => panic!("unknown work {other} in {line}"),
         };
