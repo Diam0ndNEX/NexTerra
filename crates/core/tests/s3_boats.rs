@@ -1,7 +1,9 @@
-//! S3.2b: water — island peoples discover boats out of necessity, and
-//! with boats, coast regions within three water regions of each other
-//! become neighbours for travel at a high cost.
+//! S3.2b/S3.4: water — island peoples discover boats through the
+//! knowledge system (the S3.2b plain rule became the boats discovery),
+//! and with boats, coast regions within three water regions of each
+//! other become neighbours for travel at a high cost.
 
+use nexterra_core::knowledge;
 use nexterra_core::land::{Kind, REGIONS};
 use nexterra_core::routes;
 use nexterra_core::save::{load, save};
@@ -15,7 +17,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// The land-mass size of every region, by flood fill, as the test sees
-/// it (the world keeps its own copy).
+/// it (independent of the world's own copy).
 fn masses(w: &World) -> Vec<usize> {
     let mut size = vec![0usize; REGIONS];
     let mut stack: Vec<usize> = Vec::new();
@@ -42,26 +44,50 @@ fn masses(w: &World) -> Vec<usize> {
     size
 }
 
+/// The region of a people's first group: the world numbers people by
+/// home region, so the lowest home of each people is its first group.
+/// None when the people has died out.
+fn home_of(w: &World, t: usize) -> Option<usize> {
+    w.groups
+        .iter()
+        .find(|g| g.people_id == t)
+        .map(|g| g.region)
+}
+
 #[test]
-fn island_peoples_get_boats_and_mainland_peoples_do_not() {
+fn island_peoples_discover_boats_through_the_knowledge_system() {
     for seed in 1..=10u64 {
-        let w = World::new(seed);
+        let mut w = World::new(seed);
         assert_eq!(w.boats.len(), 30, "seed {seed}: one boat flag per people");
+        // Boats start undiscovered: the island rule of S3.2b became
+        // the boats discovery in S3.4.
+        assert!(
+            w.boats.iter().all(|&b| !b),
+            "seed {seed}: boats start undiscovered"
+        );
+        // Twenty years: island peoples practise boats from the first
+        // week (their home need is met and gatherers practise them)
+        // and reach the top long before this.
+        for _ in 0..1040 {
+            w.step();
+        }
         let mass = masses(&w);
-        // Homes, by people index: the world numbers people by home
-        // region, so the lowest home of each people is its first group.
         for t in 0..30usize {
-            let home = w
-                .groups
-                .iter()
-                .find(|g| g.people_id == t)
-                .map(|g| g.region)
-                .expect("every people has a group");
-            let expected = mass[home] < 30;
+            // The boat flag is exactly the made flag of the boats
+            // discovery, for every people, living or dead.
             assert_eq!(
-                w.boats[t], expected,
-                "seed {seed} people {t}: island rule broken"
+                w.boats[t],
+                w.made[t][knowledge::BOATS],
+                "seed {seed} people {t}: flag and made disagree"
             );
+            if let Some(home) = home_of(&w, t) {
+                if mass[home] < 30 {
+                    assert!(
+                        w.made[t][knowledge::BOATS],
+                        "seed {seed} people {t}: island peoples should have boats"
+                    );
+                }
+            }
         }
         // The route matrix agrees with the boat flags: when any people
         // has boats, the matrix was built with them.
@@ -73,13 +99,18 @@ fn island_peoples_get_boats_and_mainland_peoples_do_not() {
 
 #[test]
 fn boats_and_routes_survive_a_save_roundtrip() {
-    // Both are derived state: they are not saved, and they rebuild
-    // identically after a load.
     let p = scratch("roundtrip");
-    let a = World::new(6);
+    let mut a = World::new(6);
+    // Twenty years: island peoples discover boats, and the flags, the
+    // made sets and the skills must survive the roundtrip.
+    for _ in 0..1040 {
+        a.step();
+    }
     save(&a, &p).unwrap();
     let b = load(&p).unwrap();
     assert_eq!(a.boats, b.boats);
+    assert_eq!(a.made, b.made);
+    assert_eq!(a.skills, b.skills);
     assert_eq!(a.routes, b.routes);
     std::fs::remove_file(&p).ok();
 }

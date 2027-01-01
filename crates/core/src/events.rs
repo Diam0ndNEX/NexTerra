@@ -13,6 +13,7 @@ pub const EV_FAMINE: i64 = 6;
 pub const EV_DEATH_SPIKE: i64 = 7;
 pub const EV_LEADER_RISE: i64 = 8;
 pub const EV_LEADER_FALL: i64 = 9;
+pub const EV_DISCOVERY: i64 = 10;
 
 /// A year total has no single place.
 pub const PLACE_TOTAL: i64 = -1;

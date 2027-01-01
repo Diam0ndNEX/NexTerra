@@ -13,6 +13,7 @@ pub mod learning;
 pub mod leaders;
 pub mod events;
 pub mod goods;
+pub mod knowledge;
 pub mod names;
 pub mod routes;
 pub mod save;

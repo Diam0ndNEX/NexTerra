@@ -13,10 +13,11 @@ use crate::leaders::{
 };
 use crate::memory::{Memories, Memory, MEM_STARVATION, MEM_DEATHS, MEM_PROTEST, MEM_MOVE};
 use crate::events::{
-    EventLog, EV_DEATH_SPIKE, EV_FAMINE, EV_GROUP_DEATH, EV_LEADER_FALL, EV_LEADER_RISE,
-    EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PROTEST, SQUASH_PERIOD_YEARS,
+    EventLog, EV_DEATH_SPIKE, EV_DISCOVERY, EV_FAMINE, EV_GROUP_DEATH, EV_LEADER_FALL,
+    EV_LEADER_RISE, EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PROTEST, SQUASH_PERIOD_YEARS,
 };
 use crate::group::{merge_small, Group, Work};
+use crate::knowledge;
 use crate::land::{generate, Kind, Region, REGIONS, WIDTH};
 use crate::names::tribe_name;
 use crate::people::Band;
@@ -58,12 +59,30 @@ pub struct World {
     /// Set when something changes the travel costs; the yearly step
     /// then rebuilds the matrix at most once.
     pub routes_dirty: bool,
-    /// One boat flag per people, indexed by people_id. Derived state,
-    /// like routes: built from the land, never saved. An island people
-    /// (home on a land mass of fewer than 30 regions) discovers boats
-    /// out of necessity; stage 3.4 replaces this plain rule with the
-    /// knowledge system.
+    /// One boat flag per people, indexed by people_id. A people has
+    /// boats when it has made the boats discovery (knowledge::BOATS).
+    /// Saved and hashed like any other state.
     pub boats: Vec<bool>,
+    /// One skill per discovery per people, 0 to 1000. Saved and hashed.
+    pub skills: Vec<[i16; knowledge::N]>,
+    /// One made flag per discovery per people. Saved and hashed.
+    pub made: Vec<[bool; knowledge::N]>,
+    /// The size of every land mass, by region, derived from the land
+    /// at creation. Not saved: the land never changes.
+    pub land_mass: Vec<usize>,
+    /// Static home contact: bit u set in home_contact[t] means the
+    /// homes of peoples t and u are neighbouring regions. Derived,
+    /// not saved.
+    pub home_contact: Vec<u32>,
+    /// Which regions are coasts: land touching water. Derived from
+    /// the land at creation, never recomputed. Not saved.
+    pub coastal: Vec<bool>,
+    /// One bitmask per discovery: the earlier discoveries it needs.
+    /// Derived from the table at creation. Not saved.
+    pub prereq_mask: Vec<u64>,
+    /// The discovery table, parsed from the file at creation. The same
+    /// for every world; not saved, not hashed.
+    pub discoveries: Vec<knowledge::Discovery>,
     /// The fixed deposit of every region, six goods each. Derived at
     /// creation from the land, then spent, so it is saved and hashed.
     pub deposits: Vec<[i64; goods::N]>,
@@ -179,15 +198,48 @@ impl World {
         let mut ledger = Ledger::default();
         ledger.start_people = groups.iter().map(|g| g.band.people()).sum();
         ledger.start_food = groups.iter().map(|g| g.band.store).sum();
-        // Island peoples discover boats out of necessity: a people whose
-        // home sits on a land mass of fewer than 30 regions can never
-        // walk anywhere else, so it builds boats.
-        let mut boats = vec![false; homes.len()];
-        for (t, &home) in homes.iter().enumerate() {
-            boats[t] = mass[home] < 30;
+        // Boats start undiscovered: the island rule of S3.2b became
+        // the boats discovery (knowledge::BOATS) in S3.4, and island
+        // peoples discover it through the knowledge system.
+        let boats = vec![false; homes.len()];
+        let routes = routes::build(&land, false);
+        // Knowledge: the discovery table, one skill set and one made
+        // set per people, and the static home-adjacency contact.
+        let discoveries = knowledge::table();
+        let skills = vec![[0i16; knowledge::N]; homes.len()];
+        let made = vec![[false; knowledge::N]; homes.len()];
+        let mut home_contact = vec![0u32; homes.len()];
+        for t in 0..homes.len() {
+            for &k in land[homes[t]].neighbors.iter() {
+                if land[k].kind == Kind::Water {
+                    continue;
+                }
+                for (u, &h2) in homes.iter().enumerate() {
+                    if u != t && h2 == k {
+                        home_contact[t] |= 1u32 << u;
+                    }
+                }
+            }
         }
-        let any_boats = boats.iter().any(|&b| b);
-        let routes = routes::build(&land, any_boats);
+        // Derived: which regions are coasts, once and for all.
+        let coastal: Vec<bool> = (0..REGIONS)
+            .map(|i| {
+                land[i].kind != Kind::Water
+                    && land[i].neighbors.iter().any(|&k| land[k].kind == Kind::Water)
+            })
+            .collect();
+        // Derived: one bitmask per discovery of the earlier discoveries
+        // it needs, so the weekly pass never walks a prerequisite list.
+        let prereq_mask: Vec<u64> = discoveries
+            .iter()
+            .map(|d| {
+                let mut m = 0u64;
+                for &p in &d.prereqs {
+                    m |= 1u64 << p;
+                }
+                m
+            })
+            .collect();
         // Goods: every region's fixed deposit by its kind, stocks empty.
         let mut deposits: Vec<[i64; goods::N]> = Vec::with_capacity(REGIONS);
         for r in land.iter() {
@@ -212,6 +264,13 @@ impl World {
             routes,
             routes_dirty: false,
             boats,
+            skills,
+            made,
+            land_mass: mass,
+            home_contact,
+            coastal,
+            prereq_mask,
+            discoveries,
             deposits,
             stocks,
             groups,
@@ -551,7 +610,141 @@ impl World {
         if self.tick % ORDER_PERIOD == 0 {
             self.leadership_beat();
         }
+        // e. knowledge: every people's skill in every discovery grows
+        //    with use and contact, shrinks when few practise it, and a
+        //    skill that reaches its top is a discovery made.
+        if std::env::var_os("NEX_SKIP_KNOWLEDGE").is_none() {
+            self.knowledge_week();
+        }
         self.tick += 1;
+    }
+
+    /// S3.4: one weekly pass of knowledge. Every people's skill in
+    /// every discovery grows with use and contact, shrinks when few
+    /// people practise it, and a skill that reaches its top (1000) is
+    /// a discovery made. A discovery's needs are earlier discoveries
+    /// (known by anyone), the land of the people's home, and the
+    /// people's head count.
+    fn knowledge_week(&mut self) {
+        let n = self.dials.len();
+        let year = (self.tick / 52) as i64;
+        // What every people is: head count, work, and the region of
+        // its first group (groups are sorted, so that is its lowest).
+        let mut adults = vec![0i64; n];
+        let mut work_h = vec![false; n];
+        let mut work_g = vec![false; n];
+        let mut home = vec![usize::MAX; n];
+        for g in &self.groups {
+            adults[g.people_id] += g.band.adults;
+            match g.work {
+                Work::Hunter => work_h[g.people_id] = true,
+                Work::Gatherer => work_g[g.people_id] = true,
+            }
+            if home[g.people_id] == usize::MAX {
+                home[g.people_id] = g.region;
+            }
+        }
+        // Contact: neighbouring homes, plus any peoples sharing a
+        // region this week. Every people present in a region is in
+        // contact with all of them at once.
+        let mut contact = self.home_contact.clone();
+        let mut present = vec![0u32; REGIONS];
+        for g in &self.groups {
+            present[g.region] |= 1u32 << g.people_id;
+        }
+        for i in 0..REGIONS {
+            let p = present[i];
+            let mut m = p;
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                contact[b] |= p;
+            }
+        }
+        // What anyone has made and what contact has made, as bitmasks
+        // over the forty discoveries.
+        let mut made_bits = vec![0u64; n];
+        let mut known_bits = 0u64;
+        for t in 0..n {
+            let mut bits = 0u64;
+            for d in 0..knowledge::N {
+                if self.made[t][d] {
+                    bits |= 1u64 << d;
+                }
+            }
+            made_bits[t] = bits;
+            known_bits |= bits;
+        }
+        let mut contact_bits = vec![0u64; n];
+        for t in 0..n {
+            let mut m = contact[t];
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                contact_bits[t] |= made_bits[b];
+            }
+        }
+        // The weekly mutation. The discovery table and the land facts
+        // are read; skills, made, boats and events are written.
+        let table = &self.discoveries;
+        for t in 0..n {
+            if home[t] == usize::MAX {
+                continue;
+            }
+            let h = home[t];
+            let island = self.land_mass[h] < 30;
+            let coast = self.coastal[h];
+            let hk = self.land[h].kind;
+            for d in 0..knowledge::N {
+                if self.made[t][d] {
+                    continue;
+                }
+                let disc = &table[d];
+                let prereqs_ok = (self.prereq_mask[d] & known_bits) == self.prereq_mask[d];
+                let land_ok = match disc.land {
+                    knowledge::LandReq::None => true,
+                    knowledge::LandReq::Forest => hk == Kind::Forest,
+                    knowledge::LandReq::Mountain => hk == Kind::Mountain,
+                    knowledge::LandReq::Grass => hk == Kind::Grass,
+                    knowledge::LandReq::Desert => hk == Kind::Desert,
+                    knowledge::LandReq::Coast => coast,
+                    knowledge::LandReq::Island => island,
+                };
+                if !(prereqs_ok && land_ok && adults[t] >= disc.min_people) {
+                    continue;
+                }
+                let practises = match disc.work {
+                    knowledge::WorkReq::None => false,
+                    knowledge::WorkReq::Hunter => work_h[t],
+                    knowledge::WorkReq::Gatherer => work_g[t],
+                    knowledge::WorkReq::Both => work_h[t] || work_g[t],
+                };
+                let mut delta: i32 = 0;
+                if adults[t] < knowledge::PRACTICE_MIN {
+                    delta = -knowledge::DECAY_RATE;
+                } else {
+                    if practises {
+                        delta += knowledge::USE_RATE;
+                    }
+                    if (contact_bits[t] >> d) & 1 == 1 {
+                        delta += knowledge::CONTACT_RATE;
+                    }
+                }
+                if delta == 0 {
+                    continue;
+                }
+                let s = (self.skills[t][d] as i32 + delta).clamp(0, 1000);
+                self.skills[t][d] = s as i16;
+                if s >= 1000 {
+                    self.made[t][d] = true;
+                    self.events.record(year, h as i64, EV_DISCOVERY, 1, d as i64);
+                    if d == knowledge::BOATS {
+                        self.boats[t] = true;
+                        self.routes_dirty = true;
+                    }
+                }
+            }
+        }
     }
 
     /// Every fourth week: a group switches work when the other kind feeds
@@ -1282,6 +1475,19 @@ impl World {
             for g in 0..goods::N {
                 h = draw(h, self.deposits[i][g] as u64, i as u64 * 8 + g as u64, 45);
                 h = draw(h, self.stocks[i][g] as u64, i as u64 * 8 + g as u64, 46);
+            }
+        }
+        // Knowledge: every skill and every made flag is part of the
+        // history.
+        for t in 0..self.skills.len() {
+            for d in 0..knowledge::N {
+                h = draw(h, self.skills[t][d] as u64, t as u64 * 64 + d as u64, 47);
+                h = draw(
+                    h,
+                    self.made[t][d] as u64,
+                    t as u64 * 64 + d as u64 + knowledge::N as u64,
+                    48,
+                );
             }
         }
         h

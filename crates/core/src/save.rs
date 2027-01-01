@@ -16,10 +16,12 @@ use crate::leaders::{Leader, NAMES};
 use crate::learning::{Episode, Learning, LearningMove, PendingCheck, MAX_PENDING};
 use crate::memory::{Memories, Memory, MAX_MEMORIES};
 use crate::goods;
+use crate::knowledge;
 use crate::people::Band;
+use crate::routes;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 11";
+pub const HEADER: &str = "nexterra 12";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -191,6 +193,14 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     for n in &w.names {
         out.push_str(n);
         out.push('\n');
+    }
+    // Knowledge: one line per people with every skill, then one line
+    // per people with every made flag.
+    for s in &w.skills {
+        out.push_str(&knowledge::line(s));
+    }
+    for m in &w.made {
+        out.push_str(&knowledge::made_line(m));
     }
     // The event log: the next permanent id, then one line per event with
     // its cause. A year total has place -1.
@@ -526,6 +536,41 @@ pub fn load(path: &Path) -> io::Result<World> {
         names.push(lines.next().ok_or_else(invalid)?.to_string());
     }
     w.names = names;
+    // Knowledge: one line per people with every skill, then one line
+    // per people with every made flag. Boats follow the made flag, and
+    // the route matrix is rebuilt when anyone has boats.
+    let mut skills: Vec<[i16; knowledge::N]> = Vec::with_capacity(n_peoples);
+    for _ in 0..n_peoples {
+        let c = cols(lines.next(), knowledge::N)?;
+        let mut s = [0i16; knowledge::N];
+        for d in 0..knowledge::N {
+            s[d] = c[d].parse().map_err(|_| invalid())?;
+            if s[d] < 0 || s[d] > 1000 {
+                return Err(invalid());
+            }
+        }
+        skills.push(s);
+    }
+    let mut made: Vec<[bool; knowledge::N]> = Vec::with_capacity(n_peoples);
+    for _ in 0..n_peoples {
+        let c = cols(lines.next(), knowledge::N)?;
+        let mut m = [false; knowledge::N];
+        for d in 0..knowledge::N {
+            if c[d] != "0" && c[d] != "1" {
+                return Err(invalid());
+            }
+            m[d] = c[d] == "1";
+        }
+        made.push(m);
+    }
+    w.skills = skills;
+    w.made = made;
+    for t in 0..n_peoples {
+        w.boats[t] = w.made[t][knowledge::BOATS];
+    }
+    if w.boats.iter().any(|&b| b) {
+        w.routes = routes::build(&w.land, true);
+    }
     // The event log: the next permanent id, then one line per event.
     let next_id = parse_i64(cols(lines.next(), 1)?[0])?;
     if next_id < 0 {
@@ -554,7 +599,7 @@ pub fn load(path: &Path) -> io::Result<World> {
             || e.place < -1
             || (e.place != -1 && e.place >= REGIONS as i64)
             || e.kind < 1
-            || e.kind > 9
+            || e.kind > 10
             || e.size < 0
             || e.cause < -1
             || (e.cause >= 0 && e.cause >= e.id)

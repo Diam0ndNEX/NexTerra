@@ -1,0 +1,57 @@
+# NexTerra discoveries — about forty, in a text file, with needs.
+# One discovery per line, fields separated by '|':
+#
+#   id | name | prereqs | land | work | min_people
+#
+#   prereqs   comma-separated ids of earlier discoveries that must be
+#             known by ANY people before this one can be discovered.
+#   land      the home-region need: none, forest, mountain, grass,
+#             desert, coast (touches water), or island (home land
+#             mass smaller than thirty regions).
+#   work      which work practises it: h (hunter), g (gatherer),
+#             b (both). Every discovery has a practitioner so the
+#             tree flows; later stages may remap to new works.
+#   min_people the people's head count this discovery needs.
+#
+# A skill grows with use and contact and shrinks when few people
+# practise it; a skill that reaches 1000 is a discovery made.
+0|fire||none|b|0
+1|stone_tools|0|none|h|0
+2|cordage|1|none|g|0
+3|basketry|2|none|g|0
+4|weaving|3|none|g|20
+5|pottery|3|coast|g|30
+6|woodwork|1|forest|h|0
+7|charcoal|6|forest|h|20
+8|pit_kiln|5,7|none|h|40
+9|quarrying|1|mountain|h|0
+10|masonry|9|mountain|h|30
+11|aqueduct|10|none|h|60
+12|prospecting|9|mountain|h|20
+13|copper|12,7|mountain|h|40
+14|bronze|13,8|none|h|60
+15|iron|13,10|mountain|h|80
+16|steel|15,14|none|h|100
+17|boats||island|g|0
+18|sail|17|coast|g|30
+19|fishing||coast|g|0
+20|nets|2,19|coast|g|20
+21|ocean_voyage|18,20|coast|g|60
+22|planting||grass|g|0
+23|irrigation|22|grass|g|40
+24|grain_store|3,22|none|g|30
+25|plough|1,22|grass|h|50
+26|taming||grass|h|0
+27|herding|26|grass|h|20
+28|dairy|27|none|g|40
+29|wool_clothing|28,4|none|g|60
+30|counting||none|g|0
+31|writing|30|none|g|40
+32|calendar|30,22|none|g|50
+33|geometry|30,10|none|h|60
+34|astronomy|32,30|none|g|70
+35|medicine|2,19|none|g|30
+36|tanning|2|none|g|20
+37|leather_armour|36,1|none|h|50
+38|roads|10,11|none|h|80
+39|records|31,30|none|g|90
