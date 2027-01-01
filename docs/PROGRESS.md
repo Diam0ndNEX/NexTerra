@@ -36,3 +36,4 @@
 - T9: seed 1, 1000 years, fingerprint 6c876ffda15c1c6d, ~2.5 s on the iPad (aarch64). Reference check: seed 1 at 100 years gives fe77dc26c2a2313c, identical to the reference.
 - T9 story: the seed 1 tribe starts on a small island (2-4 bands) but spreads to 44 bands and ~13k people; repeated food crashes (stores dropping from ~700k to ~70k) knock populations down 20-30% and they recover within decades. Seed 2 fills the whole map (347 bands, ~89k people at year 1000) with much bigger wet/dry swings.
 - S2.0: moved t5_world.rs and t6_migration.rs to docs/old-tests/ (bands replaced by groups in S2.1); check.sh all is the check from now on; tests.sha256 stays as the stage-1 record.
+- S2.1: groups replace bands — Group{region,people_id,work,band}, sorted array max 5000, hunters constant harvest / gatherers seasonal, merge_small every 4 weeks, migration adapted to groups; save header bumped to "nexterra 2"; tests in s2_groups.rs.

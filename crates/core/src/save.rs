@@ -1,14 +1,17 @@
 //! Save and load: plain text, numbers separated by one space.
 //! The land is rebuilt from the seed; only the living world is saved.
+//! The header number goes up whenever the saved data changes.
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::world::World;
+use crate::group::{Group, Work};
 use crate::land::REGIONS;
+use crate::people::Band;
+use crate::world::World;
 
-pub const HEADER: &str = "nexterra 1";
+pub const HEADER: &str = "nexterra 2";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -30,19 +33,42 @@ fn cols<'a>(line: Option<&'a str>, n: usize) -> io::Result<Vec<&'a str>> {
     Ok(parts)
 }
 
+fn parse_work(s: &str) -> io::Result<Work> {
+    match s {
+        "0" => Ok(Work::Hunter),
+        "1" => Ok(Work::Gatherer),
+        _ => Err(invalid()),
+    }
+}
+
 pub fn save(w: &World, path: &Path) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     let l = &w.ledger;
-    let mut out = String::with_capacity(16 * 1024);
+    let mut out = String::with_capacity(32 * 1024);
     out.push_str(HEADER);
     out.push('\n');
     out.push_str(&format!("{} {} {}\n", w.seed, w.tick, w.wetness));
-    out.push_str(&format!("{} {} {} {} {} {} {}\n",
-        l.start_people, l.births, l.deaths, l.start_food, l.gathered, l.eaten, l.spoiled));
+    out.push_str(&format!(
+        "{} {} {} {} {} {} {}\n",
+        l.start_people, l.births, l.deaths, l.start_food, l.gathered, l.eaten, l.spoiled
+    ));
+    out.push_str(&format!("{}\n", w.groups.len()));
+    for g in &w.groups {
+        let b = &g.band;
+        out.push_str(&format!(
+            "{} {} {} {} {} {} {} {}\n",
+            g.region,
+            g.people_id,
+            g.work.code(),
+            b.children,
+            b.adults,
+            b.old,
+            b.store,
+            b.hunger
+        ));
+    }
     for i in 0..REGIONS {
-        let b = &w.bands[i];
-        out.push_str(&format!("{} {} {} {} {} {}\n",
-            w.wild[i], b.children, b.adults, b.old, b.store, b.hunger));
+        out.push_str(&format!("{}\n", w.wild[i]));
     }
     fs::write(&tmp, out)?;
     fs::rename(&tmp, path)?;
@@ -71,14 +97,26 @@ pub fn load(path: &Path) -> io::Result<World> {
     w.ledger.gathered = parse_i64(led[4])?;
     w.ledger.eaten = parse_i64(led[5])?;
     w.ledger.spoiled = parse_i64(led[6])?;
+    let n_groups = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
+    let mut groups = Vec::with_capacity(n_groups);
+    for _ in 0..n_groups {
+        let c = cols(lines.next(), 8)?;
+        groups.push(Group {
+            region: c[0].parse::<usize>().map_err(|_| invalid())?,
+            people_id: c[1].parse::<usize>().map_err(|_| invalid())?,
+            work: parse_work(c[2])?,
+            band: Band {
+                children: parse_i64(c[3])?,
+                adults: parse_i64(c[4])?,
+                old: parse_i64(c[5])?,
+                store: parse_i64(c[6])?,
+                hunger: parse_i64(c[7])?,
+            },
+        });
+    }
+    w.groups = groups;
     for i in 0..REGIONS {
-        let c = cols(lines.next(), 6)?;
-        w.wild[i] = parse_i64(c[0])?;
-        w.bands[i].children = parse_i64(c[1])?;
-        w.bands[i].adults = parse_i64(c[2])?;
-        w.bands[i].old = parse_i64(c[3])?;
-        w.bands[i].store = parse_i64(c[4])?;
-        w.bands[i].hunger = parse_i64(c[5])?;
+        w.wild[i] = parse_i64(cols(lines.next(), 1)?[0])?;
     }
     if lines.next().is_some() {
         return Err(invalid());

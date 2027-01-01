@@ -1,0 +1,105 @@
+//! Groups: one people, one kind of work, one region.
+//! Stage 2 replaces the one band per region of stage 1 with these.
+
+use crate::people::Band;
+use std::cmp::Ordering;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Work {
+    Hunter,
+    Gatherer,
+}
+
+impl Work {
+    pub fn code(&self) -> i64 {
+        match self {
+            Work::Hunter => 0,
+            Work::Gatherer => 1,
+        }
+    }
+
+    /// How much one group of `adults` adults can harvest this week.
+    /// Hunters bring meat in every season; gatherers get more in summer.
+    pub fn harvest_cap(&self, adults: i64, season: i64) -> i64 {
+        match self {
+            Work::Hunter => adults * 24,
+            Work::Gatherer => adults * 24 * season / 1000,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Group {
+    pub region: usize,
+    pub people_id: usize,
+    pub work: Work,
+    pub band: Band,
+}
+
+/// Groups live sorted by (region, people_id, work), so equal groups sit together.
+impl Ord for Group {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.region, self.people_id, self.work)
+            .cmp(&(other.region, other.people_id, other.work))
+    }
+}
+
+impl PartialOrd for Group {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn add_band(dst: &mut Band, src: &Band) {
+    let np = dst.people() + src.people();
+    if np > 0 {
+        dst.hunger = (dst.hunger * dst.people() + src.hunger * src.people()) / np;
+    }
+    dst.children += src.children;
+    dst.adults += src.adults;
+    dst.old += src.old;
+    dst.store += src.store;
+}
+
+/// Merge groups under 20 people into a similar one: same region, same people,
+/// same work. `groups` must be sorted; the result stays sorted.
+pub fn merge_small(groups: &mut Vec<Group>) {
+    let mut out: Vec<Group> = Vec::with_capacity(groups.len());
+    let mut i = 0;
+    while i < groups.len() {
+        let mut j = i + 1;
+        while j < groups.len()
+            && groups[j].region == groups[i].region
+            && groups[j].people_id == groups[i].people_id
+            && groups[j].work == groups[i].work
+        {
+            j += 1;
+        }
+        if j - i == 1 {
+            out.push(groups[i].clone());
+            i = j;
+            continue;
+        }
+        // One bucket of similar groups: small ones merge into the largest.
+        let mut big = i;
+        for k in i + 1..j {
+            if groups[k].band.people() > groups[big].band.people() {
+                big = k;
+            }
+        }
+        let mut merged = groups[big].clone();
+        for k in i..j {
+            if k == big {
+                continue;
+            }
+            if groups[k].band.people() < 20 {
+                add_band(&mut merged.band, &groups[k].band);
+            } else {
+                out.push(groups[k].clone());
+            }
+        }
+        out.push(merged);
+        i = j;
+    }
+    *groups = out;
+}

@@ -68,7 +68,7 @@ fn parse(args: &[String]) -> Args {
 }
 
 fn report(w: &World) {
-    let bands = w.bands.iter().filter(|b| b.people() > 0).count();
+    let bands = w.homes().len();
     println!("year {} people {} bands {} food {} wetness {}",
         w.year(), w.people(), bands, w.food(), w.wetness);
 }
