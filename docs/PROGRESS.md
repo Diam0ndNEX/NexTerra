@@ -8,7 +8,7 @@
 - [x] T3 Weather
 - [x] T4 People
 - [x] T5 The world and its weekly step
-- [ ] T6 Migration
+- [x] T6 Migration
 - [ ] T7 Save and load
 - [ ] T8 The program you can run
 - [ ] T9 A thousand years
@@ -30,3 +30,4 @@
 - T3: weather.rs — seasonal curve (peak week 26), wetness drift+shock clamped 400..1500, local wetness 800..1200.
 - T4: people.rs — Band with eat() (hunger 3/4 toward shortfall) and grow() (births, age-specific deaths, aging); books stay balanced.
 - T5: world.rs — World::new picks home + up to 3 rich neighbours, weekly step grows wild food, gathers, eats, spoils, grows; full ledgers and hash fingerprint.
+- T6: migrate() every 4th week — crowd-based target choice, lonely/push rules, 1-or-4 share moves with hunger blending; reference hint (651 @ y10, 3674 @ y100) matches exactly; kept tests/ref_hint.rs as my own check.

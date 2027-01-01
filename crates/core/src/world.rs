@@ -133,7 +133,84 @@ impl World {
                 self.bands[i] = Band::default();
             }
         }
+        if self.tick % 4 == 3 {
+            self.migrate();
+        }
         self.tick += 1;
+    }
+
+    /// Every fourth week the crowding pushes bands to move.
+    /// Decisions read a copy; moves change the real bands.
+    fn migrate(&mut self) {
+        let before = self.bands.clone();
+        let crowd_of = |b: &Band, i: usize| -> i64 {
+            let cap = self.land[i].capacity.max(1);
+            (b.people() + 25) * 1000 / cap
+        };
+        for i in 0..REGIONS {
+            let p = before[i].people();
+            if p == 0 {
+                continue;
+            }
+            // a. the neighbour with the least crowding and food to give.
+            let mut target: Option<usize> = None;
+            let mut best_crowd = i64::MAX;
+            for &j in &self.land[i].neighbors {
+                if self.land[j].capacity <= 0 {
+                    continue;
+                }
+                let c = crowd_of(&before[j], j);
+                if c < best_crowd || (c == best_crowd && Some(j) < target) {
+                    best_crowd = c;
+                    target = Some(j);
+                }
+            }
+            let j = match target {
+                Some(j) => j,
+                None => continue,
+            };
+            // b/c/d. is there a reason to go?
+            let lonely = p < 25;
+            let cap_i = self.land[i].capacity.max(1);
+            let push = before[i].hunger > 100 || p * 1000 / cap_i > 700;
+            if !lonely && !(push && best_crowd < crowd_of(&before[i], i) * 8 / 10) {
+                continue;
+            }
+            // e. not lonely bands only move sometimes.
+            if !lonely && draw(self.seed, 20, self.tick, i as u64) % 4 != 0 {
+                continue;
+            }
+            // f. the movers.
+            let share = if lonely { 1 } else { 4 };
+            let src = self.bands[i];
+            let movers = Band {
+                children: src.children / share,
+                adults: src.adults / share,
+                old: src.old / share,
+                store: src.store / share,
+                hunger: src.hunger,
+            };
+            // g. take them out of band i.
+            self.bands[i].children -= movers.children;
+            self.bands[i].adults -= movers.adults;
+            self.bands[i].old -= movers.old;
+            self.bands[i].store -= movers.store;
+            if self.bands[i].people() == 0 {
+                self.bands[i] = Band::default();
+            }
+            // h. blend hunger by people, then add them to band j.
+            let np = self.bands[j].people() + movers.people();
+            if np > 0 {
+                let blended = (self.bands[j].hunger * self.bands[j].people()
+                    + movers.hunger * movers.people())
+                    / np;
+                self.bands[j].hunger = blended;
+            }
+            self.bands[j].children += movers.children;
+            self.bands[j].adults += movers.adults;
+            self.bands[j].old += movers.old;
+            self.bands[j].store += movers.store;
+        }
     }
 
     /// A fingerprint of the whole world.
