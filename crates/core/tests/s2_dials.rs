@@ -131,9 +131,11 @@ fn broken_dial_lines_give_an_error() {
     // file and loses a line without becoming malformed.)
     let text = std::fs::read_to_string(&p).unwrap();
     let mut lines: Vec<&str> = text.lines().collect();
-    let n_groups: usize = lines[3].parse().unwrap();
-    let mut i = 4 + n_groups + nexterra_core::land::REGIONS;
-    i += 2; // the peoples count line and the dials count line
+    let n_groups: usize = lines[6].parse().unwrap();
+    // header, seed, ledger, three goods-ledger lines, groups, wild,
+    // deposits, stocks, peoples count and dials count come first.
+    let mut i = 7 + n_groups + 3 * nexterra_core::land::REGIONS;
+    i += 2;
     lines.remove(i);
     std::fs::write(&p, lines.join("\n") + "\n").unwrap();
     assert!(load(&p).is_err(), "a missing dial line is malformed");

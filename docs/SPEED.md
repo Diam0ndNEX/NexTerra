@@ -23,6 +23,7 @@ The iPad may be slower, because LinuxRunner translates programs. Compare the iPa
 | 2027-01-01 | 2 (S2.7) | iPad (aarch64, LinuxRunner) | 3,329 |
 | 2027-01-01 | 2 (S2.8 + S2.9) | iPad (aarch64, LinuxRunner) | 3,028 |
 | 2027-01-01 | 3 (S3.1 + S3.2) | iPad (aarch64, LinuxRunner) | 2,879 |
+| 2027-01-01 | 3 (S3.3) | iPad (aarch64, LinuxRunner) | 2,606 |
 
 S2.8 records every event and hashes the growing log; the cause lookups
 were made O(1) with per-region caches (t9: 17 min -> 164 s). The drop
@@ -42,3 +43,5 @@ drop from 3,028 is structural: thirty tribes mean 60 active groups
 instead of 4, all doing the same weekly arithmetic, and the route
 matrix (500 Dijkstra runs) is built once at world creation, never
 per step. The stage-3 budget of 2,000 still has ample headroom.
+
+The S3.3 world runs 2,606 ticks a second on the iPad. The drop from 2,879 is structural: the goods pass runs inside the weekly group loop (extraction by work, a coast scan for salt, hearth burn) and the world hash now walks 500 regions twice for deposits and stocks. The stage-3 budget of 2,000 still has headroom.

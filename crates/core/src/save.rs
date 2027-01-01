@@ -15,10 +15,11 @@ use crate::land::REGIONS;
 use crate::leaders::{Leader, NAMES};
 use crate::learning::{Episode, Learning, LearningMove, PendingCheck, MAX_PENDING};
 use crate::memory::{Memories, Memory, MAX_MEMORIES};
+use crate::goods;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 10";
+pub const HEADER: &str = "nexterra 11";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -59,6 +60,10 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         "{} {} {} {} {} {} {}\n",
         l.start_people, l.births, l.deaths, l.start_food, l.gathered, l.eaten, l.spoiled
     ));
+    // The goods ledgers: one line per array, six goods each.
+    out.push_str(&goods::line(&l.good_start));
+    out.push_str(&goods::line(&l.good_produced));
+    out.push_str(&goods::line(&l.good_consumed));
     out.push_str(&format!("{}\n", w.groups.len()));
     for g in &w.groups {
         let b = &g.band;
@@ -93,6 +98,14 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     }
     for i in 0..REGIONS {
         out.push_str(&format!("{}\n", w.wild[i]));
+    }
+    // The fixed deposits and the regional stocks: one line per region,
+    // six goods each, in the order of goods::GOODS.
+    for i in 0..REGIONS {
+        out.push_str(&goods::line(&w.deposits[i]));
+    }
+    for i in 0..REGIONS {
+        out.push_str(&goods::line(&w.stocks[i]));
     }
     // The dials of every people: one line per dial, value and speed used.
     out.push_str(&format!("{}\n", w.dials.len()));
@@ -215,6 +228,19 @@ pub fn load(path: &Path) -> io::Result<World> {
     w.ledger.gathered = parse_i64(led[4])?;
     w.ledger.eaten = parse_i64(led[5])?;
     w.ledger.spoiled = parse_i64(led[6])?;
+    // The goods ledgers, one line per array.
+    let gstart = cols(lines.next(), goods::N)?;
+    for g in 0..goods::N {
+        w.ledger.good_start[g] = parse_i64(gstart[g])?;
+    }
+    let gprod = cols(lines.next(), goods::N)?;
+    for g in 0..goods::N {
+        w.ledger.good_produced[g] = parse_i64(gprod[g])?;
+    }
+    let gcons = cols(lines.next(), goods::N)?;
+    for g in 0..goods::N {
+        w.ledger.good_consumed[g] = parse_i64(gcons[g])?;
+    }
     let n_groups = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
     let mut groups = Vec::with_capacity(n_groups);
     for _ in 0..n_groups {
@@ -278,6 +304,27 @@ pub fn load(path: &Path) -> io::Result<World> {
     for i in 0..REGIONS {
         w.wild[i] = parse_i64(cols(lines.next(), 1)?[0])?;
     }
+    // The fixed deposits and the regional stocks, one line per region.
+    let mut deposits: Vec<[i64; goods::N]> = Vec::with_capacity(REGIONS);
+    for _ in 0..REGIONS {
+        let c = cols(lines.next(), goods::N)?;
+        let mut d = [0i64; goods::N];
+        for g in 0..goods::N {
+            d[g] = parse_i64(c[g])?;
+        }
+        deposits.push(d);
+    }
+    let mut stocks: Vec<[i64; goods::N]> = Vec::with_capacity(REGIONS);
+    for _ in 0..REGIONS {
+        let c = cols(lines.next(), goods::N)?;
+        let mut s = [0i64; goods::N];
+        for g in 0..goods::N {
+            s[g] = parse_i64(c[g])?;
+        }
+        stocks.push(s);
+    }
+    w.deposits = deposits;
+    w.stocks = stocks;
     let n_peoples = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
     if n_peoples == 0 {
         return Err(invalid());

@@ -5,6 +5,7 @@
 use crate::actions::{Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_LEADER, REASON_MOVE_EARLY, REASON_SAVE_FOOD, REASON_SHARE_FOOD};
 use crate::dials::Dials;
 use crate::feelings::Feelings;
+use crate::goods;
 use crate::learning::{dial_for, score, Learning, LearningMove, PendingCheck, LEARN_STEP};
 use crate::leaders::{
     obedience, shift_trait, Leader, ORDER_MOVE, ORDER_PUNISH, ORDER_SHARE, ORDER_PERIOD,
@@ -16,7 +17,7 @@ use crate::events::{
     EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PROTEST, SQUASH_PERIOD_YEARS,
 };
 use crate::group::{merge_small, Group, Work};
-use crate::land::{generate, Region, REGIONS, WIDTH};
+use crate::land::{generate, Kind, Region, REGIONS, WIDTH};
 use crate::names::tribe_name;
 use crate::people::Band;
 use crate::rng::draw;
@@ -35,6 +36,12 @@ pub struct Ledger {
     pub gathered: i64,
     pub eaten: i64,
     pub spoiled: i64,
+    /// One ledger entry set per good, indexed by goods::GOODS. Food (0)
+    /// keeps the food ledger above; the region goods count what the
+    /// land began with, what has been extracted, and what spent.
+    pub good_start: [i64; goods::N],
+    pub good_produced: [i64; goods::N],
+    pub good_consumed: [i64; goods::N],
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -57,6 +64,12 @@ pub struct World {
     /// out of necessity; stage 3.4 replaces this plain rule with the
     /// knowledge system.
     pub boats: Vec<bool>,
+    /// The fixed deposit of every region, six goods each. Derived at
+    /// creation from the land, then spent, so it is saved and hashed.
+    pub deposits: Vec<[i64; goods::N]>,
+    /// What every region holds of every good, extracted from its
+    /// deposits and spent from. Saved and hashed.
+    pub stocks: Vec<[i64; goods::N]>,
     pub groups: Vec<Group>,
     /// One set of dials per people, indexed by people_id.
     pub dials: Vec<Dials>,
@@ -175,6 +188,21 @@ impl World {
         }
         let any_boats = boats.iter().any(|&b| b);
         let routes = routes::build(&land, any_boats);
+        // Goods: every region's fixed deposit by its kind, stocks empty.
+        let mut deposits: Vec<[i64; goods::N]> = Vec::with_capacity(REGIONS);
+        for r in land.iter() {
+            let coastal = r.kind != Kind::Water
+                && r.neighbors.iter().any(|&k| land[k].kind == Kind::Water);
+            deposits.push(goods::deposit_of(r.kind, coastal));
+        }
+        let stocks = vec![[0i64; goods::N]; REGIONS];
+        let mut good_start = [0i64; goods::N];
+        for d in deposits.iter() {
+            for g in 0..goods::N {
+                good_start[g] += d[g];
+            }
+        }
+        ledger.good_start = good_start;
         World {
             seed,
             tick: 0,
@@ -184,6 +212,8 @@ impl World {
             routes,
             routes_dirty: false,
             boats,
+            deposits,
+            stocks,
             groups,
             dials,
             leaders: vec![None; homes.len()],
@@ -280,6 +310,19 @@ impl World {
                     + self.ledger.gathered
                     - self.ledger.eaten
                     - self.ledger.spoiled
+            // Every region good counts: what stands in deposits and
+            // stocks is what the land began with, minus what spent.
+            // Food keeps the food ledger above.
+            && (1..goods::N).all(|g| {
+                let mut standing = 0i64;
+                for d in self.deposits.iter() {
+                    standing += d[g];
+                }
+                for s in self.stocks.iter() {
+                    standing += s[g];
+                }
+                standing == self.ledger.good_start[g] - self.ledger.good_consumed[g]
+            })
     }
 
     /// Wild food growing in region i this week.
@@ -370,6 +413,32 @@ impl World {
             let bad = g.band.store * 15 / 1000;
             g.band.store -= bad;
             self.ledger.spoiled += bad;
+            // Goods: the group works its region's fixed deposits by its
+            // work, and its hearth burns wood for warmth and cooking.
+            let (w_want, s_want) = match g.work {
+                Work::Hunter => (15i64, 0i64),
+                Work::Gatherer => (5, 10),
+            };
+            let w_take = w_want.min(self.deposits[i][goods::WOOD]).max(0);
+            self.deposits[i][goods::WOOD] -= w_take;
+            self.stocks[i][goods::WOOD] += w_take;
+            self.ledger.good_produced[goods::WOOD] += w_take;
+            if s_want > 0 {
+                let coastal = self.land[i]
+                    .neighbors
+                    .iter()
+                    .any(|&k| self.land[k].kind == Kind::Water);
+                if coastal {
+                    let s_take = s_want.min(self.deposits[i][goods::SALT]).max(0);
+                    self.deposits[i][goods::SALT] -= s_take;
+                    self.stocks[i][goods::SALT] += s_take;
+                    self.ledger.good_produced[goods::SALT] += s_take;
+                }
+            }
+            let burn = g.band.adults / 5;
+            let b_take = burn.min(self.stocks[i][goods::WOOD]).max(0);
+            self.stocks[i][goods::WOOD] -= b_take;
+            self.ledger.good_consumed[goods::WOOD] += b_take;
             let c = g.band.grow(self.seed, self.tick, i);
             self.ledger.births += c.births;
             self.ledger.deaths += c.deaths;
@@ -1206,6 +1275,13 @@ impl World {
         for (ni, n) in self.names.iter().enumerate() {
             for (ci, c) in n.chars().enumerate() {
                 h = draw(h, c as u64, ni as u64 * 16 + ci as u64, 44);
+            }
+        }
+        // Goods: every deposit and every stock is part of the history.
+        for i in 0..REGIONS {
+            for g in 0..goods::N {
+                h = draw(h, self.deposits[i][g] as u64, i as u64 * 8 + g as u64, 45);
+                h = draw(h, self.stocks[i][g] as u64, i as u64 * 8 + g as u64, 46);
             }
         }
         h
