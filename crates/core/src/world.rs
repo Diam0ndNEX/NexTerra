@@ -754,6 +754,11 @@ impl World {
                 self.events.record(year, region, EV_MERGE, people, -1);
             }
         }
+        // S3.6: on its own beat, groups with a surplus of a good send it
+        // along routes to places that lack it.
+        if self.tick % 4 == 2 {
+            self.trade_step();
+        }
         // Every thirteenth week the leaders rise, fall and give orders.
         if self.tick % ORDER_PERIOD == 0 {
             self.leadership_beat();
@@ -1039,6 +1044,107 @@ impl World {
             };
             self.groups[gi].feelings.move_toward(&target);
             self.groups[gi].recent_deaths = 0;
+        }
+    }
+
+    /// S3.6: groups with a surplus of a good send it along routes to
+    /// places that lack it. One shipment per region per good per beat,
+    /// delivered instantly along the cheapest reachable route. The gain
+    /// raises trust_strangers on both sides.
+    pub fn trade_step(&mut self) {
+        // The reserve each region keeps and the amount a region without
+        // the good wants. Only wood and salt are produced yet.
+        let reserve = [0i64, 300, 0, 150, 0, 0];
+        let want = [0i64, 60, 0, 30, 0, 0];
+        // Regions that lack each good, gathered once per beat.
+        let mut wood_lack = [usize::MAX; REGIONS];
+        let mut salt_lack = [usize::MAX; REGIONS];
+        let mut n_wood_lack = 0;
+        let mut n_salt_lack = 0;
+        for j in 0..REGIONS {
+            if self.stocks[j][goods::WOOD] < want[goods::WOOD] {
+                wood_lack[n_wood_lack] = j;
+                n_wood_lack += 1;
+            }
+            if self.stocks[j][goods::SALT] < want[goods::SALT] {
+                salt_lack[n_salt_lack] = j;
+                n_salt_lack += 1;
+            }
+        }
+        for i in 0..REGIONS {
+            for g in [goods::WOOD, goods::SALT] {
+                let surplus = self.stocks[i][g].saturating_sub(reserve[g]);
+                if surplus <= 0 {
+                    continue;
+                }
+                // The cheapest reachable region that lacks the good.
+                let mut best_cost = i64::MAX;
+                let mut best_j = usize::MAX;
+                let lack = if g == goods::WOOD {
+                    &wood_lack[..n_wood_lack]
+                } else {
+                    &salt_lack[..n_salt_lack]
+                };
+                for &j in lack {
+                    if j == i {
+                        continue;
+                    }
+                    let c = self.routes[i * REGIONS + j];
+                    if c <= 0 || c > 80 || c >= best_cost {
+                        continue;
+                    }
+                    best_cost = c;
+                    best_j = j;
+                }
+                if best_j == usize::MAX {
+                    continue;
+                }
+                let j = best_j;
+                let gap = want[g] - self.stocks[j][g];
+                let amt = surplus.min(gap).min(80);
+                if amt <= 0 {
+                    continue;
+                }
+                // The goods move; the total stays the same, so the ledger
+                // stays balanced without a new entry.
+                self.stocks[i][g] -= amt;
+                self.stocks[j][g] += amt;
+                // Gains raise trust_strangers (dial 5) on both sides.
+                let gain = amt / 8;
+                if gain > 0 {
+                    let oi = self.largest_group_people(i);
+                    let oj = self.largest_group_people(j);
+                    if let Some(p) = oi {
+                        let _ = self.dials[p].dial_mut(5).push(gain);
+                    }
+                    if let Some(p) = oj {
+                        let _ = self.dials[p].dial_mut(5).push(gain);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The people of the largest group working in region i. Groups are
+    /// sorted by (region, people_id, work), so the first largest is also
+    /// the lowest people_id among ties.
+    fn largest_group_people(&self, region: usize) -> Option<usize> {
+        let mut best_n = -1i64;
+        let mut best_p = usize::MAX;
+        for g in &self.groups {
+            if g.region != region {
+                continue;
+            }
+            let n = g.band.people() as i64;
+            if n > best_n {
+                best_n = n;
+                best_p = g.people_id;
+            }
+        }
+        if best_p == usize::MAX {
+            None
+        } else {
+            Some(best_p)
         }
     }
 
