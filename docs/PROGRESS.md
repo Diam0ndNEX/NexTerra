@@ -4,7 +4,7 @@
 
 - [x] T0 Set up the iPad
 - [x] T1 Random numbers
-- [ ] T2 Land
+- [x] T2 Land
 - [ ] T3 Weather
 - [ ] T4 People
 - [ ] T5 The world and its weekly step
@@ -26,3 +26,4 @@
 ## Notes (one line per task)
 - T0: iPad (aarch64, Ubuntu 24.04) ready: rustc/cargo 1.75.0, gcc 13.3, git 2.43, 8 GB RAM free; ./check.sh 1 fails as expected (no rng yet).
 - T1: rng.rs done — splitmix-style draw(seed,stream,tick,id), inclusive between(), fair chance_count() capped at n; check.sh 1 PASS.
+- T2: land.rs — hex neighbours, 3-round smoothed noise ranks for height/moisture, kind thresholds and capacity ranges; reference sum 67732 matches.
