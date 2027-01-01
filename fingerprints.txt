@@ -1,4 +1,4 @@
-seed 1 years 500 fingerprint 8707eb3400826363
-seed 2 years 500 fingerprint 674829d311bb53f2
-seed 3 years 500 fingerprint 9bab41566f439a94
-seed 4 years 500 fingerprint b673625e6cca8878
+seed 1 years 500 fingerprint 34e12aa5f9554056
+seed 2 years 500 fingerprint f87c090ad8989d1f
+seed 3 years 500 fingerprint 8d41cb94227c3e34
+seed 4 years 500 fingerprint 87ee3071d4d188f7

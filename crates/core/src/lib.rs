@@ -8,4 +8,5 @@ pub mod feelings;
 pub mod group;
 pub mod dials;
 pub mod actions;
+pub mod memory;
 pub mod save;

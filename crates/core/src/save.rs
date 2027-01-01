@@ -11,10 +11,11 @@ use crate::dials::Dials;
 use crate::feelings::Feelings;
 use crate::group::{Group, Work};
 use crate::land::REGIONS;
+use crate::memory::{Memories, Memory, MAX_MEMORIES};
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 5";
+pub const HEADER: &str = "nexterra 6";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -99,6 +100,13 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             out.push_str(&format!("{} {}\n", dial.value, dial.used));
         }
     }
+    // The memories of every group: the count, then one line per memory.
+    for g in &w.groups {
+        out.push_str(&format!("{}\n", g.memories.items.len()));
+        for m in &g.memories.items {
+            out.push_str(&format!("{} {} {} {}\n", m.kind, m.year, m.strength, m.who));
+        }
+    }
     fs::write(&tmp, out)?;
     fs::rename(&tmp, path)?;
     Ok(())
@@ -156,6 +164,7 @@ pub fn load(path: &Path) -> io::Result<World> {
             },
             recent_deaths: parse_i64(c[13])?,
             choice: Choice::new(action, reason, reason_value),
+            memories: Memories::new(),
         });
     }
     w.groups = groups;
@@ -189,6 +198,44 @@ pub fn load(path: &Path) -> io::Result<World> {
         dials.push(d);
     }
     w.dials = dials;
+    // The memories of every group: one line with the count, then one line
+    // per memory. Groups are saved in order, so the counts line up with
+    // w.groups.
+    for g in w.groups.iter_mut() {
+        let count = cols(lines.next(), 1)?[0]
+            .parse::<usize>()
+            .map_err(|_| invalid())?;
+        if count > MAX_MEMORIES {
+            return Err(invalid());
+        }
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            let c = cols(lines.next(), 4)?;
+            let m = Memory {
+                kind: parse_i64(c[0])?,
+                year: parse_i64(c[1])?,
+                strength: parse_i64(c[2])?,
+                who: parse_i64(c[3])?,
+            };
+            if m.kind < 1
+                || m.kind > 4
+                || m.year < 0
+                || m.strength < 1
+                || m.strength > 1000
+                || m.who < 0
+            {
+                return Err(invalid());
+            }
+            items.push(m);
+        }
+        // Memories are stored strongest first; the fade rule relies on it.
+        for pair in items.windows(2) {
+            if pair[0].strength < pair[1].strength {
+                return Err(invalid());
+            }
+        }
+        g.memories = Memories { items };
+    }
     if lines.next().is_some() {
         return Err(invalid());
     }

@@ -5,6 +5,11 @@ cd "$(dirname "$0")" || exit 1
 last="${1:?give a task number from 1 to 9, or all}"
 case "$last" in [1-9]|all) ;; *) echo "use a task number from 1 to 9, or all"; exit 1 ;; esac
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+# Test builds skip heavy link-time optimisation: the sim is integer
+# arithmetic, so results cannot differ, and speed.sh still builds the
+# real binary with the full profile.
+export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-false}"
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
 if [ "$last" = all ]; then
   if cargo test --release -q --workspace > check.log 2>&1; then echo "ALL PASS"; exit 0; fi
   echo "FAIL (first problems below, everything is in check.log)"

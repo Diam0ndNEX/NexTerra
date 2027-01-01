@@ -5,6 +5,7 @@
 use crate::actions::{Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_MOVE_EARLY, REASON_SAVE_FOOD, REASON_SHARE_FOOD};
 use crate::dials::Dials;
 use crate::feelings::Feelings;
+use crate::memory::{Memories, Memory, MEM_STARVATION, MEM_DEATHS, MEM_PROTEST, MEM_MOVE};
 use crate::group::{merge_small, Group, Work};
 use crate::land::{generate, Region, REGIONS};
 use crate::people::Band;
@@ -99,6 +100,7 @@ impl World {
                     feelings: Feelings::default(),
                     recent_deaths: 0,
                     choice: Choice::default(),
+                    memories: Memories::new(),
                 });
             }
         }
@@ -160,9 +162,13 @@ impl World {
     pub fn step(&mut self) {
         if self.tick % 52 == 0 {
             self.wetness = next_wetness(self.wetness, self.seed, self.year());
-            // New year: every dial's speed budget resets.
+            // New year: every dial's speed budget resets, and every memory
+            // fades a step.
             for d in self.dials.iter_mut() {
                 d.new_year();
+            }
+            for g in self.groups.iter_mut() {
+                g.memories.fade_year();
             }
         }
         // a. wild food grows in every region. A region already at its fullest
@@ -179,10 +185,13 @@ impl World {
         // b. every group works, eats, spoils and grows. Groups are sorted by
         //    region, so wild food is gathered in region order.
         let seas = season(self.tick);
+        let year = (self.tick / 52) as i64;
         let mut dead: Vec<usize> = Vec::new();
         for gi in 0..self.groups.len() {
             let g = &mut self.groups[gi];
             let i = g.region;
+            let hunger_before = g.band.hunger;
+            let deaths_before = g.recent_deaths;
             let want = (g.band.need() * 9 - g.band.store).max(0);
             let mut cap = g.work.harvest_cap(g.band.adults, seas);
             // A protesting group refuses half of its usual work.
@@ -207,6 +216,19 @@ impl World {
             self.ledger.births += c.births;
             self.ledger.deaths += c.deaths;
             g.recent_deaths += c.deaths;
+            // Memories: a week that crossed into starvation, and deaths
+            // spiking within the four-week window.
+            if g.band.hunger >= 700 && hunger_before < 700 {
+                g.memories.remember(Memory::new(
+                    MEM_STARVATION,
+                    year,
+                    g.band.hunger,
+                ));
+            }
+            if g.recent_deaths >= 2 && deaths_before < 2 {
+                let strength = (g.recent_deaths * 200).min(1000);
+                g.memories.remember(Memory::new(MEM_DEATHS, year, strength));
+            }
             if g.band.people() == 0 {
                 dead.push(gi);
             }
@@ -471,6 +493,7 @@ impl World {
                             feelings: self.groups[gi].feelings,
                             recent_deaths: self.groups[gi].recent_deaths,
                             choice: src_choice,
+                            memories: self.groups[gi].memories.clone(),
                         });
                         pushed[k] = new_idx;
                         new_groups += 1;
@@ -524,6 +547,7 @@ impl World {
         }
         // Phase 1: every group decides on its own feelings and dials. The
         // first rule that fits wins, and its feeling or dial is the reason.
+        let year = (self.tick / 52) as i64;
         for gi in 0..self.groups.len() {
             let g = &self.groups[gi];
             if g.band.people() == 0 {
@@ -546,12 +570,46 @@ impl World {
             } else {
                 Choice::work()
             };
+            let prev = self.groups[gi].choice.action;
+            // A protest or a move that just began is remembered once per
+            // episode, not once per week.
+            let remember = if choice.action == Action::Protest && prev != Action::Protest {
+                Some((MEM_PROTEST, f.anger))
+            } else if choice.action == Action::Move && prev != Action::Move {
+                Some((MEM_MOVE, 500))
+            } else {
+                None
+            };
             self.groups[gi].choice = choice;
+            if let Some((kind, strength)) = remember {
+                self.groups[gi].memories.remember(Memory::new(kind, year, strength));
+            }
         }
         // Phase 2: groups with no strong feeling of their own follow the
         // biggest group of their people that chose an action other than
         // work. The snapshot keeps this phase independent of group order.
         let phase1: Vec<Action> = self.groups.iter().map(|g| g.choice.action).collect();
+        // One pass per people: the biggest group that chose an action other
+        // than work. Weak groups then follow it without scanning, so this
+        // phase stays linear in the number of groups.
+        let mut max_people = 0usize;
+        for g in &self.groups {
+            if g.people_id > max_people {
+                max_people = g.people_id;
+            }
+        }
+        let mut best_of: Vec<Option<usize>> = vec![None; max_people + 1];
+        let mut best_people_of: Vec<i64> = vec![0; max_people + 1];
+        for (kj, o) in self.groups.iter().enumerate() {
+            let k = o.people_id;
+            if phase1[kj] == Action::Work || phase1[kj] == Action::Follow {
+                continue;
+            }
+            if o.band.people() > best_people_of[k] {
+                best_people_of[k] = o.band.people();
+                best_of[k] = Some(kj);
+            }
+        }
         for gi in 0..self.groups.len() {
             let g = &self.groups[gi];
             if g.band.people() == 0 || phase1[gi] != Action::Work {
@@ -566,22 +624,7 @@ impl World {
             {
                 continue;
             }
-            let mut best: Option<usize> = None;
-            let mut best_people = 0;
-            for (kj, o) in self.groups.iter().enumerate() {
-                if kj == gi
-                    || o.people_id != g.people_id
-                    || phase1[kj] == Action::Work
-                    || phase1[kj] == Action::Follow
-                {
-                    continue;
-                }
-                if o.band.people() > best_people {
-                    best_people = o.band.people();
-                    best = Some(kj);
-                }
-            }
-            if let Some(kj) = best {
+            if let Some(kj) = best_of[g.people_id] {
                 let region = self.groups[kj].region as i64;
                 let action = phase1[kj];
                 self.groups[gi].choice = Choice::new(action, REASON_FOLLOW, region);
@@ -619,6 +662,17 @@ impl World {
             ];
             for v in vals {
                 h = draw(h, v as u64, gi as u64, 2);
+            }
+            // Memories are part of the history too: the count, then every
+            // memory the group keeps.
+            let mems = &g.memories.items;
+            h = draw(h, mems.len() as u64, gi as u64, 4);
+            for (mi, m) in mems.iter().enumerate() {
+                let base = gi as u64 * 8 + mi as u64;
+                h = draw(h, m.kind as u64, base, 5);
+                h = draw(h, m.year as u64, base, 6);
+                h = draw(h, m.strength as u64, base, 7);
+                h = draw(h, m.who as u64, base, 8);
             }
         }
         // The dials are part of the history too.
