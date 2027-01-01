@@ -1,0 +1,19 @@
+name: check
+on:
+  push:
+    paths: ["crates/**", "Cargo.*", "check.sh", "tests.sha256", "docs/PROGRESS.md", ".github/workflows/check.yml"]
+  workflow_dispatch:
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test every finished task of stage 1
+        run: |
+          n=$(grep -oE '^- \[x\] T[1-9]' docs/PROGRESS.md | grep -oE '[1-9]$' | sort -n | tail -n1)
+          if [ -z "$n" ]; then echo "No finished task yet"; exit 0; fi
+          ./check.sh "$n"

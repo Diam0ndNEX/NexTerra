@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Usage: ./check.sh 3   -> runs the tests of tasks 1 to 3
+cd "$(dirname "$0")" || exit 1
+last="${1:?give a task number from 1 to 9}"
+case "$last" in [1-9]) ;; *) echo "task number must be 1 to 9"; exit 1 ;; esac
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+if ! sha256sum --quiet -c tests.sha256 >/dev/null 2>&1; then
+  echo "FAIL: a test file or check file was changed. Undo it with: git checkout -- crates/*/tests tests.sha256"; exit 1
+fi
+names=(x t1_rng t2_land t3_weather t4_people t5_world t6_migration t7_save t8_cli t9_thousand_years)
+: > check.log
+for n in $(seq 1 "$last"); do
+  pkg=nexterra-core; [ "$n" = 8 ] && pkg=nexterra
+  if cargo test --release -q -p "$pkg" --test "${names[$n]}" >> check.log 2>&1; then echo "task $n: PASS"
+  else echo "task $n: FAIL (first problems below, everything is in check.log)"
+    grep -nE "^error|panicked at|^  *--> |was |books wrong|test result: F" -A4 check.log | head -n 120; exit 1; fi
+done
+echo "ALL PASS up to task $last"
