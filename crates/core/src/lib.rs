@@ -11,4 +11,5 @@ pub mod actions;
 pub mod memory;
 pub mod learning;
 pub mod leaders;
+pub mod events;
 pub mod save;

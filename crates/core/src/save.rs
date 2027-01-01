@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::actions::{Action, Choice};
 use crate::dials::Dials;
+use crate::events::{Event, EventLog};
 use crate::feelings::Feelings;
 use crate::group::{Group, Work};
 use crate::land::REGIONS;
@@ -17,7 +18,7 @@ use crate::memory::{Memories, Memory, MAX_MEMORIES};
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 8";
+pub const HEADER: &str = "nexterra 9";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -170,6 +171,15 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         out.push_str(&format!(
             "{} {} {} {} {} {}\n",
             m.year, m.people, m.dial, m.delta, m.cause_year, m.cause_kind
+        ));
+    }
+    // The event log: the next permanent id, then one line per event with
+    // its cause. A year total has place -1.
+    out.push_str(&format!("{}\n", w.events.next_id));
+    for e in &w.events.events {
+        out.push_str(&format!(
+            "{} {} {} {} {} {}\n",
+            e.id, e.year, e.place, e.kind, e.size, e.cause
         ));
     }
     fs::write(&tmp, out)?;
@@ -451,6 +461,54 @@ pub fn load(path: &Path) -> io::Result<World> {
         moves.push(m);
     }
     w.moves = moves;
+    // The event log: the next permanent id, then one line per event.
+    let next_id = parse_i64(cols(lines.next(), 1)?[0])?;
+    if next_id < 0 {
+        return Err(invalid());
+    }
+    let mut events: Vec<Event> = Vec::new();
+    let mut prev_year = i64::MIN;
+    let mut max_id = -1i64;
+    loop {
+        let line = match lines.next() {
+            Some(l) => l,
+            None => break,
+        };
+        let c = cols(Some(line), 6)?;
+        let e = Event {
+            id: parse_i64(c[0])?,
+            year: parse_i64(c[1])?,
+            place: parse_i64(c[2])?,
+            kind: parse_i64(c[3])?,
+            size: parse_i64(c[4])?,
+            cause: parse_i64(c[5])?,
+        };
+        if e.id < 0
+            || e.year < 0
+            || e.year < prev_year
+            || e.place < -1
+            || (e.place != -1 && e.place >= REGIONS as i64)
+            || e.kind < 1
+            || e.kind > 9
+            || e.size < 0
+            || e.cause < -1
+            || (e.cause >= 0 && e.cause >= e.id)
+        {
+            return Err(invalid());
+        }
+        // Ids are permanent, not ordered in the file: a squashed total
+        // carries a fresh high id into an old year.
+        if e.id > max_id {
+            max_id = e.id;
+        }
+        prev_year = e.year;
+        events.push(e);
+    }
+    if !events.is_empty() && next_id <= max_id {
+        return Err(invalid());
+    }
+    w.events = EventLog { events, next_id };
+    w.rebuild_event_caches();
     if lines.next().is_some() {
         return Err(invalid());
     }

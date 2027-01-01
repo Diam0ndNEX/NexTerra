@@ -122,11 +122,17 @@ fn broken_dial_lines_give_an_error() {
         w.step();
     }
     save(&w, &p).unwrap();
-    // Cut the dial block short: the last line is missing.
+    // Cut the dial block short: its first line is missing. The dials
+    // section is governed by the people count, so a missing dial line
+    // shifts every section after it and the load must fail. (Cutting
+    // the file's last line no longer works: the event log ends the
+    // file and loses a line without becoming malformed.)
     let text = std::fs::read_to_string(&p).unwrap();
     let mut lines: Vec<&str> = text.lines().collect();
-    let last = lines.pop().unwrap();
-    assert!(!last.is_empty());
+    let n_groups: usize = lines[3].parse().unwrap();
+    let mut i = 4 + n_groups + nexterra_core::land::REGIONS;
+    i += 2; // the peoples count line and the dials count line
+    lines.remove(i);
     std::fs::write(&p, lines.join("\n") + "\n").unwrap();
     assert!(load(&p).is_err(), "a missing dial line is malformed");
     // A dial value outside 0..1000 is malformed too.

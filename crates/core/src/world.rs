@@ -11,6 +11,10 @@ use crate::leaders::{
     SUPPORT_RISE, TRAIT_CAUTIOUS, TRAIT_RUTHLESS,
 };
 use crate::memory::{Memories, Memory, MEM_STARVATION, MEM_DEATHS, MEM_PROTEST, MEM_MOVE};
+use crate::events::{
+    EventLog, EV_DEATH_SPIKE, EV_FAMINE, EV_GROUP_DEATH, EV_LEADER_FALL, EV_LEADER_RISE,
+    EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PROTEST, SQUASH_PERIOD_YEARS,
+};
 use crate::group::{merge_small, Group, Work};
 use crate::land::{generate, Region, REGIONS};
 use crate::people::Band;
@@ -46,6 +50,15 @@ pub struct World {
     pub leaders: Vec<Option<Leader>>,
     /// Every dial move learning has produced, with its cause.
     pub moves: Vec<LearningMove>,
+    /// The event log: what happened, when, where, and why.
+    pub events: EventLog,
+    /// The newest famine and death-spike id per region, with its year.
+    /// Derived state that makes cause lookups O(1): a loaded file
+    /// rebuilds it from the log, and a squash can never strand one
+    /// inside a lookup window (squash only touches events older than
+    /// 200 years; windows are 10 years at most).
+    famine_cache: Vec<(i64, i64)>,
+    spike_cache: Vec<(i64, i64)>,
     pub ledger: Ledger,
 }
 
@@ -132,7 +145,33 @@ impl World {
             dials,
             leaders: vec![None],
             moves: Vec::new(),
+            events: EventLog::new(),
+            famine_cache: vec![(-1, i64::MIN); REGIONS],
+            spike_cache: vec![(-1, i64::MIN); REGIONS],
             ledger,
+        }
+    }
+
+    /// Rebuild the cause caches from the event log. A loaded file has
+    /// no caches; the log is the truth. The log is sorted by year, so
+    /// the last write per region wins, and totals (place -1) are
+    /// skipped: a region lookup never matches one.
+    pub fn rebuild_event_caches(&mut self) {
+        for c in self.famine_cache.iter_mut() {
+            *c = (-1, i64::MIN);
+        }
+        for c in self.spike_cache.iter_mut() {
+            *c = (-1, i64::MIN);
+        }
+        for e in self.events.events.iter() {
+            if e.place < 0 || (e.place as usize) >= REGIONS {
+                continue;
+            }
+            match e.kind {
+                EV_FAMINE => self.famine_cache[e.place as usize] = (e.id, e.year),
+                EV_DEATH_SPIKE => self.spike_cache[e.place as usize] = (e.id, e.year),
+                _ => {}
+            }
         }
     }
 
@@ -196,6 +235,15 @@ impl World {
                     l.age_years += 1;
                 }
             }
+            // Every fifty years the old small events squash into yearly
+            // totals, keeping every event a kept one points to.
+            let y = self.year() as i64;
+            if y > 0 && y % SQUASH_PERIOD_YEARS == 0 {
+                self.events.squash(y);
+                // The caches point at log entries; squash removes some,
+                // so they are rebuilt from what stands.
+                self.rebuild_event_caches();
+            }
         }
         // a. wild food grows in every region. A region already at its fullest
         //    stays there (grown >= full, so min keeps full), so it can be
@@ -212,7 +260,7 @@ impl World {
         //    region, so wild food is gathered in region order.
         let seas = season(self.tick);
         let year = (self.tick / 52) as i64;
-        let mut dead: Vec<usize> = Vec::new();
+        let mut dead: Vec<(usize, i64)> = Vec::new();
         // A strong event shifts the people's leader's trait at most once
         // per week, so a world-wide famine does not swing every trait.
         let mut shifted_this_week = vec![false; self.leaders.len()];
@@ -222,6 +270,7 @@ impl World {
             let pid = g.people_id;
             let hunger_before = g.band.hunger;
             let deaths_before = g.recent_deaths;
+            let people_before = g.band.people();
             let want = (g.band.need() * 9 - g.band.store).max(0);
             let mut cap = g.work.harvest_cap(g.band.adults, seas);
             // A protesting group refuses half of its usual work.
@@ -255,6 +304,10 @@ impl World {
                     year,
                     g.band.hunger,
                 ));
+                // An event: the group crossed into starvation.
+                let people = g.band.people();
+                let fid = self.events.record(year, i as i64, EV_FAMINE, people, -1);
+                self.famine_cache[i] = (fid, year);
                 if !shifted_this_week[pid] {
                     shifted_this_week[pid] = true;
                     if let Some(l) = self.leaders[pid].as_mut() {
@@ -265,6 +318,14 @@ impl World {
             if g.recent_deaths >= 2 && deaths_before < 2 {
                 let strength = (g.recent_deaths * 200).min(1000);
                 g.memories.remember(Memory::new(MEM_DEATHS, year, strength));
+                // An event: deaths spiked. A recent famine of the same
+                // region within four years is its cause, if one stands.
+                let (fid, fyear) = self.famine_cache[i];
+                let cause = if fyear >= year - 4 { fid } else { -1 };
+                let sid = self
+                    .events
+                    .record(year, i as i64, EV_DEATH_SPIKE, g.recent_deaths, cause);
+                self.spike_cache[i] = (sid, year);
                 if !shifted_this_week[pid] {
                     shifted_this_week[pid] = true;
                     if let Some(l) = self.leaders[pid].as_mut() {
@@ -273,12 +334,24 @@ impl World {
                 }
             }
             if g.band.people() == 0 {
-                dead.push(gi);
+                dead.push((gi, people_before));
             }
         }
         // c. groups that died out leave, their last food rots.
-        for &gi in dead.iter().rev() {
+        for &(gi, people) in dead.iter().rev() {
             self.ledger.spoiled += self.groups[gi].band.store;
+            // An event: the group died out. The newest famine or death
+            // spike of the same region within ten years is its cause,
+            // if one stands.
+            let region = self.groups[gi].region;
+            let year = (self.tick / 52) as i64;
+            let (fid, fyear) = self.famine_cache[region];
+            let (sid, syear) = self.spike_cache[region];
+            let mut cause = if fyear >= year - 10 { fid } else { -1 };
+            if syear >= year - 10 && sid > cause {
+                cause = sid;
+            }
+            self.events.record(year, region as i64, EV_GROUP_DEATH, people, cause);
             self.groups.remove(gi);
         }
         // c2. sharing: a group that chose to share moves a twentieth of its
@@ -319,7 +392,12 @@ impl World {
         }
         if self.tick % 4 == 3 {
             self.migrate();
-            merge_small(&mut self.groups);
+            let merges = merge_small(&mut self.groups);
+            // An event for every group that was merged away.
+            let year = (self.tick / 52) as i64;
+            for (region, people) in merges {
+                self.events.record(year, region, EV_MERGE, people, -1);
+            }
         }
         // Every thirteenth week the leaders rise, fall and give orders.
         if self.tick % ORDER_PERIOD == 0 {
@@ -556,6 +634,15 @@ impl World {
                     }
                 }
             }
+            // An event: people moved. A recent famine of the region they
+            // left is its cause, if one stands.
+            if movers.people() > 0 {
+                let year = (self.tick / 52) as i64;
+                let (fid, fyear) = self.famine_cache[i];
+                let cause = if fyear >= year - 10 { fid } else { -1 };
+                self.events
+                    .record(year, j as i64, EV_MIGRATION, movers.people(), cause);
+            }
         }
         // Only groups created in this pass can be out of order: every other
         // group kept its sort key (band changes are not part of the key).
@@ -638,11 +725,29 @@ impl World {
             };
             // Learning: a big choice that just began is noted with the
             // dial behind it; the comparisons follow one and five years
-            // later.
-            let snap = (g.band.store, g.recent_deaths, g.feelings.hunger);
+            // later. The region and the people count ride along for the
+            // episode events below.
+            let snap = (
+                g.band.store,
+                g.recent_deaths,
+                g.feelings.hunger,
+                g.region,
+                g.band.people(),
+            );
             self.groups[gi].choice = choice;
             if let Some((kind, strength)) = remember {
                 self.groups[gi].memories.remember(Memory::new(kind, year, strength));
+                // An event for the episode start, with the same kind
+                // mapping: protest and move episodes only.
+                let ev = match kind {
+                    MEM_PROTEST => EV_PROTEST,
+                    MEM_MOVE => EV_MOVE,
+                    _ => -1,
+                };
+                if ev >= 0 {
+                    self.events
+                        .record(year, snap.3 as i64, ev, snap.4, -1);
+                }
             }
             if choice.action != prev && choice.action != Action::Work {
                 if let Some(dial) = dial_for(choice.action) {
@@ -834,7 +939,9 @@ impl World {
             // 1. Fall: most groups refused the last order.
             if let Some(l) = self.leaders[pi].as_ref() {
                 if count > 0 && l.refused * 2 > count {
+                    let region = l.region;
                     self.leaders[pi] = None;
+                    self.events.record(year, region as i64, EV_LEADER_FALL, 1, -1);
                     continue;
                 }
             }
@@ -845,6 +952,7 @@ impl World {
                         let region = self.groups[gi].region;
                         self.leaders[pi] =
                             Some(Leader::new(self.seed, self.tick, pi, region, &self.dials[pi]));
+                        self.events.record(year, region as i64, EV_LEADER_RISE, 1, -1);
                     }
                 }
             }
@@ -1002,6 +1110,17 @@ impl World {
                     }
                 }
             }
+        }
+        // The event log is part of the history too: the next id, then
+        // every event with its cause.
+        h = draw(h, self.events.next_id as u64, 0, 36);
+        for (ei, e) in self.events.events.iter().enumerate() {
+            h = draw(h, e.id as u64, ei as u64, 37);
+            h = draw(h, e.year as u64, ei as u64, 38);
+            h = draw(h, e.place as u64, ei as u64, 39);
+            h = draw(h, e.kind as u64, ei as u64, 40);
+            h = draw(h, e.size as u64, ei as u64, 41);
+            h = draw(h, e.cause as u64, ei as u64, 42);
         }
         h
     }
