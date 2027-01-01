@@ -1,3 +1,4 @@
+use nexterra_core::feelings::Feelings;
 use nexterra_core::group::{merge_small, Group, Work};
 use nexterra_core::land::Kind;
 use nexterra_core::people::Band;
@@ -5,6 +6,17 @@ use nexterra_core::world::{World, MAX_GROUPS};
 
 fn band(children: i64) -> Band {
     Band { children, adults: 0, old: 0, store: 100, hunger: 0 }
+}
+
+fn group(region: usize, work: Work, children: i64) -> Group {
+    Group {
+        region,
+        people_id: 0,
+        work,
+        band: band(children),
+        feelings: Feelings::default(),
+        recent_deaths: 0,
+    }
 }
 
 #[test]
@@ -32,10 +44,10 @@ fn harvest_caps_by_work_and_season() {
 #[test]
 fn small_groups_merge_into_similar() {
     let mut gs = vec![
-        Group { region: 5, people_id: 0, work: Work::Hunter, band: band(10) },
-        Group { region: 5, people_id: 0, work: Work::Hunter, band: band(100) },
-        Group { region: 5, people_id: 0, work: Work::Gatherer, band: band(10) },
-        Group { region: 6, people_id: 0, work: Work::Hunter, band: band(10) },
+        group(5, Work::Hunter, 10),
+        group(5, Work::Hunter, 100),
+        group(5, Work::Gatherer, 10),
+        group(6, Work::Hunter, 10),
     ];
     merge_small(&mut gs);
     // The two hunters in region 5 became one group of 110.

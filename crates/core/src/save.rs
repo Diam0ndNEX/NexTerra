@@ -6,12 +6,13 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use crate::feelings::Feelings;
 use crate::group::{Group, Work};
 use crate::land::REGIONS;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 2";
+pub const HEADER: &str = "nexterra 3";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -55,8 +56,9 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     out.push_str(&format!("{}\n", w.groups.len()));
     for g in &w.groups {
         let b = &g.band;
+        let f = &g.feelings;
         out.push_str(&format!(
-            "{} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             g.region,
             g.people_id,
             g.work.code(),
@@ -64,7 +66,13 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             b.adults,
             b.old,
             b.store,
-            b.hunger
+            b.hunger,
+            f.hunger,
+            f.fear,
+            f.anger,
+            f.hope,
+            f.loyalty,
+            g.recent_deaths
         ));
     }
     for i in 0..REGIONS {
@@ -100,7 +108,7 @@ pub fn load(path: &Path) -> io::Result<World> {
     let n_groups = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
     let mut groups = Vec::with_capacity(n_groups);
     for _ in 0..n_groups {
-        let c = cols(lines.next(), 8)?;
+        let c = cols(lines.next(), 14)?;
         groups.push(Group {
             region: c[0].parse::<usize>().map_err(|_| invalid())?,
             people_id: c[1].parse::<usize>().map_err(|_| invalid())?,
@@ -112,6 +120,14 @@ pub fn load(path: &Path) -> io::Result<World> {
                 store: parse_i64(c[6])?,
                 hunger: parse_i64(c[7])?,
             },
+            feelings: Feelings {
+                hunger: parse_i64(c[8])?,
+                fear: parse_i64(c[9])?,
+                anger: parse_i64(c[10])?,
+                hope: parse_i64(c[11])?,
+                loyalty: parse_i64(c[12])?,
+            },
+            recent_deaths: parse_i64(c[13])?,
         });
     }
     w.groups = groups;

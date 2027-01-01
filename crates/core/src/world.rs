@@ -2,6 +2,7 @@
 //! Stage 2: one band per region is replaced by groups (people, work, region).
 //! Every good has a ledger entry, so nothing appears or vanishes unseen.
 
+use crate::feelings::Feelings;
 use crate::group::{merge_small, Group, Work};
 use crate::land::{generate, Kind, Region, REGIONS};
 use crate::people::Band;
@@ -78,6 +79,8 @@ impl World {
                 people_id: 0,
                 work,
                 band: Band { children: 45, adults: 65, old: 15, store: 5000, hunger: 0 },
+                feelings: Feelings::default(),
+                recent_deaths: 0,
             });
         }
         groups.sort();
@@ -160,6 +163,7 @@ impl World {
             let c = self.groups[gi].band.grow(self.seed, self.tick, i);
             self.ledger.births += c.births;
             self.ledger.deaths += c.deaths;
+            self.groups[gi].recent_deaths += c.deaths;
             if self.groups[gi].band.people() == 0 {
                 dead.push(gi);
             }
@@ -169,13 +173,68 @@ impl World {
             self.ledger.spoiled += self.groups[gi].band.store;
             self.groups.remove(gi);
         }
-        // d. every fourth week: crowding pushes groups to move, then small
-        //    groups merge into similar ones.
+        // d. every fourth week feelings move a quarter of the way to their
+        //    targets, crowding pushes groups to move, then small groups merge.
+        if self.tick % 4 == 0 {
+            self.feelings_step();
+        }
         if self.tick % 4 == 3 {
             self.migrate();
             merge_small(&mut self.groups);
         }
         self.tick += 1;
+    }
+
+    /// Every fourth week: each feeling moves a quarter of the way to its
+    /// target. Targets come from facts: stores, deaths, hunger compared with
+    /// neighbours, and whether the leader helped.
+    pub fn feelings_step(&mut self) {
+        for gi in 0..self.groups.len() {
+            let g = &self.groups[gi];
+            let b = &g.band;
+            let need = b.need();
+            // hunger compared with neighbours: are they better fed?
+            let mut neighbour_hunger = b.hunger;
+            let mut n = 0;
+            for &j in &self.land[g.region].neighbors {
+                for g2 in self.groups.iter() {
+                    if g2.region == j && g2.band.people() > 0 {
+                        neighbour_hunger += g2.band.hunger;
+                        n += 1;
+                    }
+                }
+            }
+            if n > 0 {
+                neighbour_hunger /= n;
+            }
+            // hope: full stores raise it, empty ones lower it.
+            let hope_target = if need > 0 && b.store >= need * 9 {
+                800
+            } else if need > 0 && b.store >= need {
+                500
+            } else {
+                150
+            };
+            // fear: recent deaths and hungry mouths.
+            let fear_target = (g.recent_deaths * 200 + (b.hunger * 3) / 10).min(1000);
+            // anger: hunger compared with neighbours.
+            let anger_target = if neighbour_hunger < b.hunger {
+                ((b.hunger - neighbour_hunger) * 2).min(1000)
+            } else {
+                0
+            };
+            // loyalty: starts at the people's trust, the leader helps later.
+            let loyalty_target = 500;
+            let target = Feelings {
+                hunger: b.hunger,
+                fear: fear_target,
+                anger: anger_target,
+                hope: hope_target,
+                loyalty: loyalty_target,
+            };
+            self.groups[gi].feelings.move_toward(&target);
+            self.groups[gi].recent_deaths = 0;
+        }
     }
 
     /// Every fourth week the crowding pushes groups to move.
@@ -265,6 +324,8 @@ impl World {
                             people_id: src_people,
                             work: src_work,
                             band: movers,
+                            feelings: self.groups[gi].feelings,
+                            recent_deaths: self.groups[gi].recent_deaths,
                         });
                     }
                 }
@@ -294,6 +355,7 @@ impl World {
         }
         for (gi, g) in self.groups.iter().enumerate() {
             let b = &g.band;
+            let f = &g.feelings;
             let vals = [
                 g.region as i64,
                 g.people_id as i64,
@@ -303,6 +365,12 @@ impl World {
                 b.old,
                 b.store,
                 b.hunger,
+                f.hunger,
+                f.fear,
+                f.anger,
+                f.hope,
+                f.loyalty,
+                g.recent_deaths,
             ];
             for v in vals {
                 h = draw(h, v as u64, gi as u64, 2);
