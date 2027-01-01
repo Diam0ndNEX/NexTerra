@@ -6,7 +6,7 @@
 - [x] T1 Random numbers
 - [x] T2 Land
 - [x] T3 Weather
-- [ ] T4 People
+- [x] T4 People
 - [ ] T5 The world and its weekly step
 - [ ] T6 Migration
 - [ ] T7 Save and load
@@ -28,3 +28,4 @@
 - T1: rng.rs done — splitmix-style draw(seed,stream,tick,id), inclusive between(), fair chance_count() capped at n; check.sh 1 PASS.
 - T2: land.rs — hex neighbours, 3-round smoothed noise ranks for height/moisture, kind thresholds and capacity ranges; reference sum 67732 matches.
 - T3: weather.rs — seasonal curve (peak week 26), wetness drift+shock clamped 400..1500, local wetness 800..1200.
+- T4: people.rs — Band with eat() (hunger 3/4 toward shortfall) and grow() (births, age-specific deaths, aging); books stay balanced.
