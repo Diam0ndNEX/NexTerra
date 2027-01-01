@@ -216,12 +216,27 @@ fn bad_learning_lines_are_rejected() {
         .map(str::to_string)
         .collect();
     // Walk the file structure to the pending section: header, seed,
-    // ledger, group count, groups, wild, peoples, dials, memories.
+    // ledger, group count, groups, wild, peoples, dials, leaders,
+    // memories.
     let n_groups: usize = lines[3].parse().unwrap();
     let mut i = 4 + n_groups;
     i += nexterra_core::land::REGIONS;
     let n_peoples: usize = lines[i].parse().unwrap();
     i += 1 + n_peoples * 8;
+    // The leaders section: one line per people, plus eight dial lines
+    // when a leader stands.
+    for _ in 0..n_peoples {
+        let has = lines[i]
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        i += 1;
+        if has == 1 {
+            i += 8;
+        }
+    }
     for _ in 0..n_groups {
         let c: usize = lines[i].parse().unwrap();
         i += 1 + c;

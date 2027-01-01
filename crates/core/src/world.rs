@@ -2,10 +2,14 @@
 //! Stage 2: one band per region is replaced by groups (people, work, region).
 //! Every good has a ledger entry, so nothing appears or vanishes unseen.
 
-use crate::actions::{Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_MOVE_EARLY, REASON_SAVE_FOOD, REASON_SHARE_FOOD};
+use crate::actions::{Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_LEADER, REASON_MOVE_EARLY, REASON_SAVE_FOOD, REASON_SHARE_FOOD};
 use crate::dials::Dials;
 use crate::feelings::Feelings;
 use crate::learning::{dial_for, score, Learning, LearningMove, PendingCheck, LEARN_STEP};
+use crate::leaders::{
+    obedience, shift_trait, Leader, ORDER_MOVE, ORDER_PUNISH, ORDER_SHARE, ORDER_PERIOD,
+    SUPPORT_RISE, TRAIT_CAUTIOUS, TRAIT_RUTHLESS,
+};
 use crate::memory::{Memories, Memory, MEM_STARVATION, MEM_DEATHS, MEM_PROTEST, MEM_MOVE};
 use crate::group::{merge_small, Group, Work};
 use crate::land::{generate, Region, REGIONS};
@@ -37,6 +41,9 @@ pub struct World {
     pub groups: Vec<Group>,
     /// One set of dials per people, indexed by people_id.
     pub dials: Vec<Dials>,
+    /// One leader slot per people, indexed by people_id, beside the
+    /// dials. Empty until a group's support passes 600.
+    pub leaders: Vec<Option<Leader>>,
     /// Every dial move learning has produced, with its cause.
     pub moves: Vec<LearningMove>,
     pub ledger: Ledger,
@@ -123,6 +130,7 @@ impl World {
             wild,
             groups,
             dials,
+            leaders: vec![None],
             moves: Vec::new(),
             ledger,
         }
@@ -177,11 +185,16 @@ impl World {
         if self.tick % 52 == 0 {
             self.wetness = next_wetness(self.wetness, self.seed, self.year());
             // New year: learning compares the year's results and applies
-            // its moves through the fresh speed budget, and every memory
-            // fades a step.
+            // its moves through the fresh speed budget, every memory
+            // fades a step, and every leader grows a year older.
             self.learning_year();
             for g in self.groups.iter_mut() {
                 g.memories.fade_year();
+            }
+            for l in self.leaders.iter_mut() {
+                if let Some(l) = l {
+                    l.age_years += 1;
+                }
             }
         }
         // a. wild food grows in every region. A region already at its fullest
@@ -200,9 +213,13 @@ impl World {
         let seas = season(self.tick);
         let year = (self.tick / 52) as i64;
         let mut dead: Vec<usize> = Vec::new();
+        // A strong event shifts the people's leader's trait at most once
+        // per week, so a world-wide famine does not swing every trait.
+        let mut shifted_this_week = vec![false; self.leaders.len()];
         for gi in 0..self.groups.len() {
             let g = &mut self.groups[gi];
             let i = g.region;
+            let pid = g.people_id;
             let hunger_before = g.band.hunger;
             let deaths_before = g.recent_deaths;
             let want = (g.band.need() * 9 - g.band.store).max(0);
@@ -230,17 +247,30 @@ impl World {
             self.ledger.deaths += c.deaths;
             g.recent_deaths += c.deaths;
             // Memories: a week that crossed into starvation, and deaths
-            // spiking within the four-week window.
+            // spiking within the four-week window. A strong event also
+            // shifts a trait of the people's leader, if one stands.
             if g.band.hunger >= 700 && hunger_before < 700 {
                 g.memories.remember(Memory::new(
                     MEM_STARVATION,
                     year,
                     g.band.hunger,
                 ));
+                if !shifted_this_week[pid] {
+                    shifted_this_week[pid] = true;
+                    if let Some(l) = self.leaders[pid].as_mut() {
+                        shift_trait(l, TRAIT_CAUTIOUS);
+                    }
+                }
             }
             if g.recent_deaths >= 2 && deaths_before < 2 {
                 let strength = (g.recent_deaths * 200).min(1000);
                 g.memories.remember(Memory::new(MEM_DEATHS, year, strength));
+                if !shifted_this_week[pid] {
+                    shifted_this_week[pid] = true;
+                    if let Some(l) = self.leaders[pid].as_mut() {
+                        shift_trait(l, TRAIT_RUTHLESS);
+                    }
+                }
             }
             if g.band.people() == 0 {
                 dead.push(gi);
@@ -290,6 +320,10 @@ impl World {
         if self.tick % 4 == 3 {
             self.migrate();
             merge_small(&mut self.groups);
+        }
+        // Every thirteenth week the leaders rise, fall and give orders.
+        if self.tick % ORDER_PERIOD == 0 {
+            self.leadership_beat();
         }
         self.tick += 1;
     }
@@ -371,8 +405,16 @@ impl World {
             } else {
                 0
             };
-            // loyalty: starts at the people's trust, the leader helps later.
-            let loyalty_target = 500;
+            // loyalty: well-fed and hopeful groups support whoever
+            // rises; a leader whose last order met no refusal helps.
+            // (S2.7: this is what makes support pass 600 possible.)
+            let mut loyalty_target = 500 + hope_target / 2 - fear_target / 2;
+            if let Some(l) = &self.leaders[g.people_id] {
+                if l.orders > 0 && l.refused == 0 {
+                    loyalty_target += 150;
+                }
+            }
+            let loyalty_target = loyalty_target.clamp(0, 1000);
             let target = Feelings {
                 hunger: b.hunger,
                 fear: fear_target,
@@ -766,6 +808,97 @@ impl World {
         }
     }
 
+    /// Every thirteenth week: a leader falls when most groups refused
+    /// the last order, a new leader rises when a group's support passes
+    /// 600, and the leader who stands gives one order. The kind cycles
+    /// move camp, share stores, punish. Groups obey, stall or refuse
+    /// depending on loyalty and fear.
+    pub fn leadership_beat(&mut self) {
+        let year = (self.tick / 52) as i64;
+        for pi in 0..self.leaders.len() {
+            // One pass of facts for this people: how many living groups,
+            // and which supports them most.
+            let mut count = 0i64;
+            let mut best_gi: Option<usize> = None;
+            let mut best_loyalty = -1i64;
+            for (gi, g) in self.groups.iter().enumerate() {
+                if g.people_id != pi || g.band.people() == 0 {
+                    continue;
+                }
+                count += 1;
+                if g.feelings.loyalty > best_loyalty {
+                    best_loyalty = g.feelings.loyalty;
+                    best_gi = Some(gi);
+                }
+            }
+            // 1. Fall: most groups refused the last order.
+            if let Some(l) = self.leaders[pi].as_ref() {
+                if count > 0 && l.refused * 2 > count {
+                    self.leaders[pi] = None;
+                    continue;
+                }
+            }
+            // 2. Rise: no leader, and a group's support passes 600.
+            if self.leaders[pi].is_none() {
+                if let Some(gi) = best_gi {
+                    if self.groups[gi].feelings.loyalty > SUPPORT_RISE {
+                        let region = self.groups[gi].region;
+                        self.leaders[pi] =
+                            Some(Leader::new(self.seed, self.tick, pi, region, &self.dials[pi]));
+                    }
+                }
+            }
+            // 3. Order: the leader who stands gives one. The groups that
+            //    obey are collected first, so the leader borrow ends
+            //    before the world is mutated.
+            if let Some(l) = self.leaders[pi].as_ref() {
+                let kind = (l.orders % 3) as i64;
+                let region = l.region;
+                let mut refusals = 0i64;
+                let mut obeying: Vec<usize> = Vec::new();
+                for (gi, g) in self.groups.iter().enumerate() {
+                    if g.people_id != pi || g.band.people() == 0 {
+                        continue;
+                    }
+                    match obedience(g.feelings.loyalty, g.feelings.fear) {
+                        crate::leaders::OBEY => obeying.push(gi),
+                        crate::leaders::REFUSE => refusals += 1,
+                        _ => {} // stall: nothing happens this order
+                    }
+                }
+                for gi in obeying {
+                    self.apply_order(gi, kind, region);
+                }
+                let l = self.leaders[pi].as_mut().unwrap();
+                l.orders += 1;
+                l.last_order_year = year;
+                l.refused = refusals;
+            }
+        }
+    }
+
+    /// What an obeying group does with the order: move camp becomes a
+    /// move, share stores becomes a share, punish costs hope and gains
+    /// anger but moves no food.
+    fn apply_order(&mut self, gi: usize, kind: i64, leader_region: usize) {
+        match kind {
+            ORDER_MOVE => {
+                self.groups[gi].choice =
+                    Choice::new(Action::Move, REASON_LEADER, leader_region as i64);
+            }
+            ORDER_SHARE => {
+                self.groups[gi].choice =
+                    Choice::new(Action::Share, REASON_LEADER, leader_region as i64);
+            }
+            ORDER_PUNISH => {
+                let g = &mut self.groups[gi];
+                g.feelings.hope = (g.feelings.hope - 100).max(0);
+                g.feelings.anger = (g.feelings.anger + 50).min(1000);
+            }
+            _ => {}
+        }
+    }
+
     /// A fingerprint of the whole world.
     pub fn hash(&self) -> u64 {
         let mut h = draw(self.seed, self.tick, self.wetness as u64, 0);
@@ -847,6 +980,28 @@ impl World {
             h = draw(h, m.delta as u64, mi as u64, 24);
             h = draw(h, m.cause_year as u64, mi as u64, 25);
             h = draw(h, m.cause_kind as u64, mi as u64, 26);
+        }
+        // The leaders are part of the history too.
+        for (pi, l) in self.leaders.iter().enumerate() {
+            match l {
+                None => h = draw(h, 0, pi as u64, 27),
+                Some(l) => {
+                    h = draw(h, 1, pi as u64, 27);
+                    h = draw(h, l.name_idx as u64, pi as u64, 28);
+                    h = draw(h, l.age_years as u64, pi as u64, 29);
+                    for (ti, t) in l.traits.iter().enumerate() {
+                        h = draw(h, *t as u64, pi as u64 * 4 + ti as u64, 30);
+                    }
+                    h = draw(h, l.region as u64, pi as u64, 31);
+                    h = draw(h, l.orders, pi as u64, 32);
+                    h = draw(h, l.last_order_year as u64, pi as u64, 33);
+                    h = draw(h, l.refused as u64, pi as u64, 34);
+                    let vals = l.dials.values();
+                    for (k, v) in vals.iter().enumerate() {
+                        h = draw(h, *v as u64, pi as u64 * 8 + k as u64, 35);
+                    }
+                }
+            }
         }
         h
     }

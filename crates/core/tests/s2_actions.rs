@@ -212,6 +212,15 @@ fn weak_groups_follow_the_biggest() {
     // The first group is angry enough to protest; the second feels nothing.
     w.groups[0].feelings.anger = 700;
     w.dials[0].protest.value = 600;
+    // Keep the second group weak under the S2.7 loyalty dynamics: the
+    // new loyalty target drifts loyalty up during the stepping above,
+    // and a group with any feeling at 400 or more no longer follows.
+    let f1 = &mut w.groups[1].feelings;
+    f1.hunger = 100;
+    f1.fear = 100;
+    f1.anger = 100;
+    f1.hope = 100;
+    f1.loyalty = 100;
     w.decide_actions();
     assert_eq!(w.groups[0].choice.action, Action::Protest);
     assert_eq!(w.groups[0].choice.reason, REASON_ANGER);

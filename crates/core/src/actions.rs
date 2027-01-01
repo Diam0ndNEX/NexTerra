@@ -53,6 +53,7 @@ pub const REASON_MOVE_EARLY: i64 = 2;
 pub const REASON_SHARE_FOOD: i64 = 3;
 pub const REASON_SAVE_FOOD: i64 = 4;
 pub const REASON_FOLLOW: i64 = 5;
+pub const REASON_LEADER: i64 = 6;
 
 /// A group's chosen action and the strongest reason behind it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

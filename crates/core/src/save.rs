@@ -11,12 +11,13 @@ use crate::dials::Dials;
 use crate::feelings::Feelings;
 use crate::group::{Group, Work};
 use crate::land::REGIONS;
+use crate::leaders::{Leader, NAMES};
 use crate::learning::{Episode, Learning, LearningMove, PendingCheck, MAX_PENDING};
 use crate::memory::{Memories, Memory, MAX_MEMORIES};
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 7";
+pub const HEADER: &str = "nexterra 8";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -108,6 +109,43 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             out.push_str(&format!("{} {}\n", dial.value, dial.used));
         }
     }
+    // The leaders of every people: one line each — whether one stands,
+    // then name index, age, the four traits, region, orders, the year of
+    // the last order and the refusals of the last order — and then the
+    // leader's eight dials when one stands.
+    for l in &w.leaders {
+        match l {
+            None => out.push_str("0 0 0 0 0 0 0 0 0 0 0\n"),
+            Some(l) => {
+                out.push_str(&format!(
+                    "{} {} {} {} {} {} {} {} {} {} {}\n",
+                    1,
+                    l.name_idx,
+                    l.age_years,
+                    l.traits[0],
+                    l.traits[1],
+                    l.traits[2],
+                    l.traits[3],
+                    l.region,
+                    l.orders,
+                    l.last_order_year,
+                    l.refused,
+                ));
+                for dial in [
+                    &l.dials.save_food,
+                    &l.dials.move_early,
+                    &l.dials.protest,
+                    &l.dials.obey,
+                    &l.dials.trust_leader,
+                    &l.dials.trust_strangers,
+                    &l.dials.share_food,
+                    &l.dials.courage,
+                ] {
+                    out.push_str(&format!("{} {}\n", dial.value, dial.used));
+                }
+            }
+        }
+    }
     // The memories of every group: the count, then one line per memory.
     for g in &w.groups {
         out.push_str(&format!("{}\n", g.memories.items.len()));
@@ -168,7 +206,7 @@ pub fn load(path: &Path) -> io::Result<World> {
         let action = Action::from_code(parse_i64(c[14])?).ok_or_else(invalid)?;
         let reason = parse_i64(c[15])?;
         let reason_value = parse_i64(c[16])?;
-        if reason < 0 || reason > 5 || reason_value < 0 || reason_value > 1000 {
+        if reason < 0 || reason > 6 || reason_value < 0 || reason_value > 1000 {
             return Err(invalid());
         }
         let ep_has = parse_i64(c[17])?;
@@ -251,6 +289,74 @@ pub fn load(path: &Path) -> io::Result<World> {
         dials.push(d);
     }
     w.dials = dials;
+    // The leaders of every people, in the order of w.dials.
+    let mut leaders: Vec<Option<Leader>> = Vec::with_capacity(n_peoples);
+    for _ in 0..n_peoples {
+        let c = cols(lines.next(), 11)?;
+        let has = parse_i64(c[0])?;
+        if has < 0 || has > 1 {
+            return Err(invalid());
+        }
+        if has == 0 {
+            leaders.push(None);
+            continue;
+        }
+        let name_idx = c[1].parse::<usize>().map_err(|_| invalid())?;
+        let age_years = parse_i64(c[2])?;
+        let t0 = parse_i64(c[3])?;
+        let t1 = parse_i64(c[4])?;
+        let t2 = parse_i64(c[5])?;
+        let t3 = parse_i64(c[6])?;
+        let region = c[7].parse::<usize>().map_err(|_| invalid())?;
+        let orders = parse_u64(c[8])?;
+        let last_order_year = parse_i64(c[9])?;
+        let refused = parse_i64(c[10])?;
+        if name_idx >= NAMES.len()
+            || age_years < 0
+            || t0 < 0
+            || t0 > 1000
+            || t1 < 0
+            || t1 > 1000
+            || t2 < 0
+            || t2 > 1000
+            || t3 < 0
+            || t3 > 1000
+            || region >= REGIONS
+            || last_order_year < -1
+            || refused < 0
+        {
+            return Err(invalid());
+        }
+        let mut d = Dials::new(500);
+        for dial in [
+            &mut d.save_food,
+            &mut d.move_early,
+            &mut d.protest,
+            &mut d.obey,
+            &mut d.trust_leader,
+            &mut d.trust_strangers,
+            &mut d.share_food,
+            &mut d.courage,
+        ] {
+            let c = cols(lines.next(), 2)?;
+            dial.value = parse_i64(c[0])?;
+            dial.used = parse_i64(c[1])?;
+            if dial.value < 0 || dial.value > 1000 || dial.used < 0 {
+                return Err(invalid());
+            }
+        }
+        leaders.push(Some(Leader {
+            name_idx,
+            age_years,
+            traits: [t0, t1, t2, t3],
+            dials: d,
+            region,
+            orders,
+            last_order_year,
+            refused,
+        }));
+    }
+    w.leaders = leaders;
     // The memories of every group: one line with the count, then one line
     // per memory. Groups are saved in order, so the counts line up with
     // w.groups.
