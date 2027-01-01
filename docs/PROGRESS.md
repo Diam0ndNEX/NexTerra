@@ -35,3 +35,4 @@
 - T8: cli — run/resume with --seed/--years/--save, ten-year report lines, save every 100 years and at end, fingerprint {:016x}, exit 2 + usage on bad input, no panics.
 - T9: seed 1, 1000 years, fingerprint 6c876ffda15c1c6d, ~2.5 s on the iPad (aarch64). Reference check: seed 1 at 100 years gives fe77dc26c2a2313c, identical to the reference.
 - T9 story: the seed 1 tribe starts on a small island (2-4 bands) but spreads to 44 bands and ~13k people; repeated food crashes (stores dropping from ~700k to ~70k) knock populations down 20-30% and they recover within decades. Seed 2 fills the whole map (347 bands, ~89k people at year 1000) with much bigger wet/dry swings.
+- S2.0: moved t5_world.rs and t6_migration.rs to docs/old-tests/ (bands replaced by groups in S2.1); check.sh all is the check from now on; tests.sha256 stays as the stage-1 record.
