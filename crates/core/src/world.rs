@@ -5,6 +5,7 @@
 use crate::actions::{Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_MOVE_EARLY, REASON_SAVE_FOOD, REASON_SHARE_FOOD};
 use crate::dials::Dials;
 use crate::feelings::Feelings;
+use crate::learning::{dial_for, score, Learning, LearningMove, PendingCheck, LEARN_STEP};
 use crate::memory::{Memories, Memory, MEM_STARVATION, MEM_DEATHS, MEM_PROTEST, MEM_MOVE};
 use crate::group::{merge_small, Group, Work};
 use crate::land::{generate, Region, REGIONS};
@@ -36,6 +37,8 @@ pub struct World {
     pub groups: Vec<Group>,
     /// One set of dials per people, indexed by people_id.
     pub dials: Vec<Dials>,
+    /// Every dial move learning has produced, with its cause.
+    pub moves: Vec<LearningMove>,
     pub ledger: Ledger,
 }
 
@@ -101,6 +104,7 @@ impl World {
                     recent_deaths: 0,
                     choice: Choice::default(),
                     memories: Memories::new(),
+                    learning: Learning::new(),
                 });
             }
         }
@@ -111,7 +115,17 @@ impl World {
         ledger.start_food = groups.iter().map(|g| g.band.store).sum();
         // One people for now; every dial starts neutral and tunable.
         let dials = vec![Dials::new(500)];
-        World { seed, tick: 0, wetness: 1000, land, wild, groups, dials, ledger }
+        World {
+            seed,
+            tick: 0,
+            wetness: 1000,
+            land,
+            wild,
+            groups,
+            dials,
+            moves: Vec::new(),
+            ledger,
+        }
     }
 
     pub fn people(&self) -> i64 {
@@ -162,11 +176,10 @@ impl World {
     pub fn step(&mut self) {
         if self.tick % 52 == 0 {
             self.wetness = next_wetness(self.wetness, self.seed, self.year());
-            // New year: every dial's speed budget resets, and every memory
+            // New year: learning compares the year's results and applies
+            // its moves through the fresh speed budget, and every memory
             // fades a step.
-            for d in self.dials.iter_mut() {
-                d.new_year();
-            }
+            self.learning_year();
             for g in self.groups.iter_mut() {
                 g.memories.fade_year();
             }
@@ -494,6 +507,7 @@ impl World {
                             recent_deaths: self.groups[gi].recent_deaths,
                             choice: src_choice,
                             memories: self.groups[gi].memories.clone(),
+                            learning: self.groups[gi].learning.clone(),
                         });
                         pushed[k] = new_idx;
                         new_groups += 1;
@@ -580,9 +594,25 @@ impl World {
             } else {
                 None
             };
+            // Learning: a big choice that just began is noted with the
+            // dial behind it; the comparisons follow one and five years
+            // later.
+            let snap = (g.band.store, g.recent_deaths, g.feelings.hunger);
             self.groups[gi].choice = choice;
             if let Some((kind, strength)) = remember {
                 self.groups[gi].memories.remember(Memory::new(kind, year, strength));
+            }
+            if choice.action != prev && choice.action != Action::Work {
+                if let Some(dial) = dial_for(choice.action) {
+                    self.groups[gi].learning.note_choice(
+                        year,
+                        dial,
+                        snap.0,
+                        snap.1,
+                        snap.2,
+                        choice.action.code(),
+                    );
+                }
             }
         }
         // Phase 2: groups with no strong feeling of their own follow the
@@ -627,8 +657,112 @@ impl World {
             if let Some(kj) = best_of[g.people_id] {
                 let region = self.groups[kj].region as i64;
                 let action = phase1[kj];
+                let prev = self.groups[gi].choice.action;
+                let snap = (
+                    self.groups[gi].band.store,
+                    self.groups[gi].recent_deaths,
+                    self.groups[gi].feelings.hunger,
+                );
                 self.groups[gi].choice = Choice::new(action, REASON_FOLLOW, region);
+                // Following is a big choice too: the dial behind the
+                // followed action learns from it.
+                if action != prev {
+                    if let Some(dial) = dial_for(action) {
+                        self.groups[gi].learning.note_choice(
+                            year,
+                            dial,
+                            snap.0,
+                            snap.1,
+                            snap.2,
+                            action.code(),
+                        );
+                    }
+                }
             }
+        }
+    }
+
+    /// The new-year learning pass. Every group whose comparison is due
+    /// compares its wellbeing with the average of the other groups of
+    /// its people at this same moment: better moves the dial behind the
+    /// choice up a little, worse moves it down. The comparison is
+    /// against the peers of the same moment, not against the group's
+    /// own past, so one drought does not teach everyone that whatever
+    /// they did was wrong. The moves of all groups of a people are
+    /// added up and applied once, through the fresh yearly speed
+    /// budget, so the top speed holds.
+    pub fn learning_year(&mut self) {
+        let year = (self.tick / 52) as i64;
+        // One score per living group, in food units.
+        let mut scores: Vec<i64> = Vec::with_capacity(self.groups.len());
+        for g in self.groups.iter() {
+            scores.push(if g.band.people() > 0 {
+                score(g.band.store, g.feelings.hunger, g.recent_deaths)
+            } else {
+                0
+            });
+        }
+        // Every comparison due now, from every group.
+        let mut due: Vec<(usize, PendingCheck)> = Vec::new();
+        for gi in 0..self.groups.len() {
+            let checks = self.groups[gi].learning.take_due(year);
+            for c in checks {
+                due.push((gi, c));
+            }
+        }
+        let mark = self.moves.len();
+        for (gi, c) in due.iter() {
+            let g = &self.groups[*gi];
+            if g.band.people() == 0 {
+                continue; // a dead group has nothing to compare
+            }
+            let mut sum = 0i64;
+            let mut count = 0i64;
+            for (kj, o) in self.groups.iter().enumerate() {
+                if kj == *gi || o.people_id != g.people_id || o.band.people() == 0 {
+                    continue;
+                }
+                sum += scores[kj];
+                count += 1;
+            }
+            if count == 0 {
+                continue; // no peers, nothing to learn
+            }
+            let avg = sum / count;
+            let my = scores[*gi];
+            let delta = if my > avg {
+                LEARN_STEP
+            } else if my < avg {
+                -LEARN_STEP
+            } else {
+                0
+            };
+            if delta != 0 {
+                self.moves.push(LearningMove {
+                    year,
+                    people: g.people_id,
+                    dial: c.dial,
+                    delta,
+                    cause_year: c.cause_year,
+                    cause_kind: c.cause_kind,
+                });
+            }
+        }
+        // The new year: every speed budget resets.
+        for d in self.dials.iter_mut() {
+            d.new_year();
+        }
+        // Add up the moves of all groups of a people and apply them
+        // once, so the top speed holds.
+        let mut agg: Vec<(usize, usize, i64)> = Vec::new();
+        for m in self.moves[mark..].iter() {
+            match agg.iter_mut().find(|a| a.0 == m.people && a.1 == m.dial) {
+                Some(a) => a.2 += m.delta,
+                None => agg.push((m.people, m.dial, m.delta)),
+            }
+        }
+        for (people, dial, delta) in agg {
+            let _ = self.dials[people].dial_mut(dial).push(delta);
         }
     }
 
@@ -674,6 +808,28 @@ impl World {
                 h = draw(h, m.strength as u64, base, 7);
                 h = draw(h, m.who as u64, base, 8);
             }
+            // Learning is part of the history too: the last big choice
+            // and the comparisons still due.
+            let l = &g.learning;
+            match l.episode {
+                None => h = draw(h, 0, gi as u64, 9),
+                Some(e) => {
+                    h = draw(h, 1, gi as u64, 9);
+                    h = draw(h, e.start_year as u64, gi as u64, 10);
+                    h = draw(h, e.dial as u64, gi as u64, 11);
+                    h = draw(h, e.start_store as u64, gi as u64, 12);
+                    h = draw(h, e.start_deaths as u64, gi as u64, 13);
+                    h = draw(h, e.start_hunger as u64, gi as u64, 14);
+                }
+            }
+            h = draw(h, l.pending.len() as u64, gi as u64, 15);
+            for (pi, c) in l.pending.iter().enumerate() {
+                let base = gi as u64 * 16 + pi as u64;
+                h = draw(h, c.due_year as u64, base, 16);
+                h = draw(h, c.dial as u64, base, 17);
+                h = draw(h, c.cause_year as u64, base, 18);
+                h = draw(h, c.cause_kind as u64, base, 19);
+            }
         }
         // The dials are part of the history too.
         for (di, d) in self.dials.iter().enumerate() {
@@ -681,6 +837,16 @@ impl World {
             for (k, v) in vals.iter().enumerate() {
                 h = draw(h, *v as u64, di as u64 * 8 + k as u64, 3);
             }
+        }
+        // The learning moves are part of the history too.
+        h = draw(h, self.moves.len() as u64, 0, 20);
+        for (mi, m) in self.moves.iter().enumerate() {
+            h = draw(h, m.year as u64, mi as u64, 21);
+            h = draw(h, m.people as u64, mi as u64, 22);
+            h = draw(h, m.dial as u64, mi as u64, 23);
+            h = draw(h, m.delta as u64, mi as u64, 24);
+            h = draw(h, m.cause_year as u64, mi as u64, 25);
+            h = draw(h, m.cause_kind as u64, mi as u64, 26);
         }
         h
     }

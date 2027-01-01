@@ -9,4 +9,5 @@ pub mod group;
 pub mod dials;
 pub mod actions;
 pub mod memory;
+pub mod learning;
 pub mod save;

@@ -127,4 +127,18 @@ impl Dials {
         self.share_food.new_year();
         self.courage.new_year();
     }
+
+    /// The dial at `index` in spec order (0 save_food .. 7 courage).
+    pub fn dial_mut(&mut self, index: usize) -> &mut Dial {
+        match index {
+            1 => &mut self.move_early,
+            2 => &mut self.protest,
+            3 => &mut self.obey,
+            4 => &mut self.trust_leader,
+            5 => &mut self.trust_strangers,
+            6 => &mut self.share_food,
+            7 => &mut self.courage,
+            _ => &mut self.save_food,
+        }
+    }
 }

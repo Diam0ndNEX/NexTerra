@@ -19,5 +19,8 @@ The iPad may be slower, because LinuxRunner translates programs. Compare the iPa
 | 2027-01-01 | 1 (reference version) | 2.1 GHz cloud core | 60,000 |
 | 2027-01-01 | 1 | iPad (aarch64, LinuxRunner) | 12,572 |
 | 2027-01-01 | 2 (S2.2 + speed fixes) | iPad (aarch64, LinuxRunner) | 5,260 |
+| 2027-01-01 | 2 (S2.4 + S2.5) | iPad (aarch64, LinuxRunner) | 3,865 |
 
 After the S2.2 speed fixes the stage 2 world runs 5,260 ticks a second on the iPad (was 829 right before the fixes, about 929 with the committed S2.2 code; the stage 1 reference is 12,572). The remaining gap is structural: stage 2 keeps up to 594 active groups doing full weekly arithmetic plus feelings, work switching, migration and merging, where stage 1 had about 350 bands and fewer mechanisms. The device is also thermally throttled under repeated benchmarking (4,500-5,300 measured across runs).
+
+The S2.4/S2.5 world runs 3,865 ticks a second on the iPad. The drop from 5,260 is structural, not a regression: S2.4 added a weekly sharing pass and the four-weekly decision pass, and S2.5 added weekly memory triggers; all are O(n) over the same groups the weekly loop already walked. The stage 2 budget of 6,000 was already missed at 5,260 (see the throttling note above); 3,865 leaves headroom for the stage 3 budget of 2,000.

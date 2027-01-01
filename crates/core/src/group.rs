@@ -3,6 +3,7 @@
 
 use crate::actions::Choice;
 use crate::feelings::Feelings;
+use crate::learning::Learning;
 use crate::memory::Memories;
 use crate::people::Band;
 use std::cmp::Ordering;
@@ -44,6 +45,9 @@ pub struct Group {
     pub choice: Choice,
     /// What the group remembers: its eight strongest memories.
     pub memories: Memories,
+    /// What the group has learned: its last big choice and the
+    /// comparisons still due.
+    pub learning: Learning,
 }
 
 /// Groups live sorted by (region, people_id, work), so equal groups sit together.

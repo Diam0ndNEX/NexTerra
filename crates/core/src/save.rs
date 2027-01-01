@@ -11,11 +11,12 @@ use crate::dials::Dials;
 use crate::feelings::Feelings;
 use crate::group::{Group, Work};
 use crate::land::REGIONS;
+use crate::learning::{Episode, Learning, LearningMove, PendingCheck, MAX_PENDING};
 use crate::memory::{Memories, Memory, MAX_MEMORIES};
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 6";
+pub const HEADER: &str = "nexterra 7";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -60,8 +61,9 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     for g in &w.groups {
         let b = &g.band;
         let f = &g.feelings;
+        let ep = g.learning.episode;
         out.push_str(&format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             g.region,
             g.people_id,
             g.work.code(),
@@ -78,7 +80,13 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             g.recent_deaths,
             g.choice.action.code(),
             g.choice.reason,
-            g.choice.reason_value
+            g.choice.reason_value,
+            if ep.is_some() { 1 } else { 0 },
+            ep.map(|e| e.start_year).unwrap_or(0),
+            ep.map(|e| e.dial as i64).unwrap_or(0),
+            ep.map(|e| e.start_store).unwrap_or(0),
+            ep.map(|e| e.start_deaths).unwrap_or(0),
+            ep.map(|e| e.start_hunger).unwrap_or(0),
         ));
     }
     for i in 0..REGIONS {
@@ -106,6 +114,25 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         for m in &g.memories.items {
             out.push_str(&format!("{} {} {} {}\n", m.kind, m.year, m.strength, m.who));
         }
+    }
+    // The learning comparisons still due: one line per group with the
+    // count, then one line per comparison.
+    for g in &w.groups {
+        out.push_str(&format!("{}\n", g.learning.pending.len()));
+        for c in &g.learning.pending {
+            out.push_str(&format!(
+                "{} {} {} {}\n",
+                c.due_year, c.dial, c.cause_year, c.cause_kind
+            ));
+        }
+    }
+    // Every dial move learning produced, with its cause.
+    out.push_str(&format!("{}\n", w.moves.len()));
+    for m in &w.moves {
+        out.push_str(&format!(
+            "{} {} {} {} {} {}\n",
+            m.year, m.people, m.dial, m.delta, m.cause_year, m.cause_kind
+        ));
     }
     fs::write(&tmp, out)?;
     fs::rename(&tmp, path)?;
@@ -137,13 +164,38 @@ pub fn load(path: &Path) -> io::Result<World> {
     let n_groups = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
     let mut groups = Vec::with_capacity(n_groups);
     for _ in 0..n_groups {
-        let c = cols(lines.next(), 17)?;
+        let c = cols(lines.next(), 23)?;
         let action = Action::from_code(parse_i64(c[14])?).ok_or_else(invalid)?;
         let reason = parse_i64(c[15])?;
         let reason_value = parse_i64(c[16])?;
         if reason < 0 || reason > 5 || reason_value < 0 || reason_value > 1000 {
             return Err(invalid());
         }
+        let ep_has = parse_i64(c[17])?;
+        if ep_has < 0 || ep_has > 1 {
+            return Err(invalid());
+        }
+        let episode = if ep_has == 1 {
+            let e = Episode {
+                start_year: parse_i64(c[18])?,
+                dial: c[19].parse::<usize>().map_err(|_| invalid())?,
+                start_store: parse_i64(c[20])?,
+                start_deaths: parse_i64(c[21])?,
+                start_hunger: parse_i64(c[22])?,
+            };
+            if e.start_year < 0
+                || e.dial > 7
+                || e.start_store < 0
+                || e.start_deaths < 0
+                || e.start_hunger < 0
+                || e.start_hunger > 1000
+            {
+                return Err(invalid());
+            }
+            Some(e)
+        } else {
+            None
+        };
         groups.push(Group {
             region: c[0].parse::<usize>().map_err(|_| invalid())?,
             people_id: c[1].parse::<usize>().map_err(|_| invalid())?,
@@ -165,6 +217,7 @@ pub fn load(path: &Path) -> io::Result<World> {
             recent_deaths: parse_i64(c[13])?,
             choice: Choice::new(action, reason, reason_value),
             memories: Memories::new(),
+            learning: Learning { episode, pending: Vec::new() },
         });
     }
     w.groups = groups;
@@ -236,6 +289,62 @@ pub fn load(path: &Path) -> io::Result<World> {
         }
         g.memories = Memories { items };
     }
+    // The learning comparisons still due, in the order of w.groups.
+    for g in w.groups.iter_mut() {
+        let count = cols(lines.next(), 1)?[0]
+            .parse::<usize>()
+            .map_err(|_| invalid())?;
+        if count > MAX_PENDING {
+            return Err(invalid());
+        }
+        let mut pending = Vec::with_capacity(count);
+        for _ in 0..count {
+            let c = cols(lines.next(), 4)?;
+            let check = PendingCheck {
+                due_year: parse_i64(c[0])?,
+                dial: c[1].parse::<usize>().map_err(|_| invalid())?,
+                cause_year: parse_i64(c[2])?,
+                cause_kind: parse_i64(c[3])?,
+            };
+            if check.due_year < 0
+                || check.dial > 7
+                || check.cause_year < 0
+                || check.cause_kind < 0
+                || check.cause_kind > 5
+            {
+                return Err(invalid());
+            }
+            pending.push(check);
+        }
+        g.learning.pending = pending;
+    }
+    // Every dial move learning produced, with its cause.
+    let n_moves = cols(lines.next(), 1)?[0]
+        .parse::<usize>()
+        .map_err(|_| invalid())?;
+    let mut moves = Vec::with_capacity(n_moves);
+    for _ in 0..n_moves {
+        let c = cols(lines.next(), 6)?;
+        let m = LearningMove {
+            year: parse_i64(c[0])?,
+            people: c[1].parse::<usize>().map_err(|_| invalid())?,
+            dial: c[2].parse::<usize>().map_err(|_| invalid())?,
+            delta: parse_i64(c[3])?,
+            cause_year: parse_i64(c[4])?,
+            cause_kind: parse_i64(c[5])?,
+        };
+        if m.year < 0
+            || m.people >= n_peoples
+            || m.dial > 7
+            || m.cause_year < 0
+            || m.cause_kind < 0
+            || m.cause_kind > 5
+        {
+            return Err(invalid());
+        }
+        moves.push(m);
+    }
+    w.moves = moves;
     if lines.next().is_some() {
         return Err(invalid());
     }
