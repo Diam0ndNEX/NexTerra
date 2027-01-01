@@ -7,4 +7,5 @@ pub mod world;
 pub mod feelings;
 pub mod group;
 pub mod dials;
+pub mod actions;
 pub mod save;

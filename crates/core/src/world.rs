@@ -2,6 +2,7 @@
 //! Stage 2: one band per region is replaced by groups (people, work, region).
 //! Every good has a ledger entry, so nothing appears or vanishes unseen.
 
+use crate::actions::{Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_MOVE_EARLY, REASON_SAVE_FOOD, REASON_SHARE_FOOD};
 use crate::dials::Dials;
 use crate::feelings::Feelings;
 use crate::group::{merge_small, Group, Work};
@@ -97,6 +98,7 @@ impl World {
                     band,
                     feelings: Feelings::default(),
                     recent_deaths: 0,
+                    choice: Choice::default(),
                 });
             }
         }
@@ -182,12 +184,22 @@ impl World {
             let g = &mut self.groups[gi];
             let i = g.region;
             let want = (g.band.need() * 9 - g.band.store).max(0);
-            let cap = g.work.harvest_cap(g.band.adults, seas);
+            let mut cap = g.work.harvest_cap(g.band.adults, seas);
+            // A protesting group refuses half of its usual work.
+            if g.choice.action == Action::Protest {
+                cap -= cap / 2;
+            }
             let got = want.min(cap).min(self.wild[i]);
             self.wild[i] -= got;
             g.band.store += got;
             self.ledger.gathered += got;
-            self.ledger.eaten += g.band.eat();
+            // A group that chose to save eats half and keeps more.
+            let eaten = if g.choice.action == Action::Save {
+                g.band.eat_part(1, 2)
+            } else {
+                g.band.eat()
+            };
+            self.ledger.eaten += eaten;
             let bad = g.band.store * 15 / 1000;
             g.band.store -= bad;
             self.ledger.spoiled += bad;
@@ -204,12 +216,41 @@ impl World {
             self.ledger.spoiled += self.groups[gi].band.store;
             self.groups.remove(gi);
         }
+        // c2. sharing: a group that chose to share moves a twentieth of its
+        //     store to the poorest group of the same region. The food only
+        //     changes hands, so the books stay balanced.
+        let mut poor_store = [i64::MAX; REGIONS];
+        let mut poor_gi = [usize::MAX; REGIONS];
+        for (gi, g) in self.groups.iter().enumerate() {
+            if g.band.people() > 0 && g.band.store < poor_store[g.region] {
+                poor_store[g.region] = g.band.store;
+                poor_gi[g.region] = gi;
+            }
+        }
+        for gi in 0..self.groups.len() {
+            let g = &self.groups[gi];
+            if g.choice.action != Action::Share || g.band.people() == 0 {
+                continue;
+            }
+            let p = poor_gi[g.region];
+            if p == usize::MAX || p == gi {
+                continue;
+            }
+            let x = g.band.store / 20;
+            if x <= 0 {
+                continue;
+            }
+            self.groups[gi].band.store -= x;
+            self.groups[p].band.store += x;
+        }
         // d. every fourth week feelings move a quarter of the way to their
         //    targets, groups switch work when the other kind feeds better,
-        //    crowding pushes groups to move, then small groups merge.
+        //    feelings and dials turn into actions, crowding pushes groups to
+        //    move, then small groups merge.
         if self.tick % 4 == 0 {
             self.feelings_step();
             self.switch_work();
+            self.decide_actions();
         }
         if self.tick % 4 == 3 {
             self.migrate();
@@ -367,19 +408,22 @@ impl World {
             };
             // b/c/d. is there a reason to go?
             let lonely = p < 25;
+            // A group that chose to move goes even without crowding.
+            let wants_move = self.groups[gi].choice.action == Action::Move;
             let cap_i = self.land[i].capacity.max(1);
             let push = hunger_before > 100 || region_people[i] * 1000 / cap_i > 700;
-            if !lonely && !(push && best_crowd < crowd_of(i) * 8 / 10) {
+            if !lonely && !wants_move && !(push && best_crowd < crowd_of(i) * 8 / 10) {
                 continue;
             }
             // e. not lonely groups only move sometimes.
-            if !lonely && draw(self.seed, 20, self.tick, i as u64) % 4 != 0 {
+            if !lonely && !wants_move && draw(self.seed, 20, self.tick, i as u64) % 4 != 0 {
                 continue;
             }
             // f. the movers, taken from the real group as it is now.
             let share = if lonely { 1 } else { 4 };
             let src_work = self.groups[gi].work;
             let src_people = self.groups[gi].people_id;
+            let src_choice = self.groups[gi].choice;
             let movers = Band {
                 children: self.groups[gi].band.children / share,
                 adults: self.groups[gi].band.adults / share,
@@ -426,6 +470,7 @@ impl World {
                             band: movers,
                             feelings: self.groups[gi].feelings,
                             recent_deaths: self.groups[gi].recent_deaths,
+                            choice: src_choice,
                         });
                         pushed[k] = new_idx;
                         new_groups += 1;
@@ -461,6 +506,89 @@ impl World {
         self.groups = keep;
     }
 
+    /// Every fourth week: simple rules turn feelings and dials into an
+    /// action. Every group records the strongest reason behind its action,
+    /// so "why?" has a true answer.
+    pub fn decide_actions(&mut self) {
+        // One pass of facts: people and the poorest store per region, so
+        // every decision stays O(1) on top of the group scan.
+        let mut region_people = [0i64; REGIONS];
+        let mut poor_store = [i64::MAX; REGIONS];
+        for g in &self.groups {
+            if g.band.people() > 0 {
+                region_people[g.region] += g.band.people();
+                if g.band.store < poor_store[g.region] {
+                    poor_store[g.region] = g.band.store;
+                }
+            }
+        }
+        // Phase 1: every group decides on its own feelings and dials. The
+        // first rule that fits wins, and its feeling or dial is the reason.
+        for gi in 0..self.groups.len() {
+            let g = &self.groups[gi];
+            if g.band.people() == 0 {
+                continue;
+            }
+            let d = &self.dials[g.people_id];
+            let f = &g.feelings;
+            let crowded = region_people[g.region] * 1000 / self.land[g.region].capacity.max(1) > 700;
+            let choice = if f.anger >= 600 && d.protest.value >= 500 {
+                Choice::new(Action::Protest, REASON_ANGER, f.anger)
+            } else if d.move_early.value >= 700 && (f.hunger >= 500 || crowded) {
+                Choice::new(Action::Move, REASON_MOVE_EARLY, d.move_early.value)
+            } else if d.share_food.value >= 700
+                && g.band.store > 0
+                && poor_store[g.region] * 2 < g.band.store
+            {
+                Choice::new(Action::Share, REASON_SHARE_FOOD, d.share_food.value)
+            } else if d.save_food.value >= 700 && f.hunger < 500 {
+                Choice::new(Action::Save, REASON_SAVE_FOOD, d.save_food.value)
+            } else {
+                Choice::work()
+            };
+            self.groups[gi].choice = choice;
+        }
+        // Phase 2: groups with no strong feeling of their own follow the
+        // biggest group of their people that chose an action other than
+        // work. The snapshot keeps this phase independent of group order.
+        let phase1: Vec<Action> = self.groups.iter().map(|g| g.choice.action).collect();
+        for gi in 0..self.groups.len() {
+            let g = &self.groups[gi];
+            if g.band.people() == 0 || phase1[gi] != Action::Work {
+                continue;
+            }
+            let f = &g.feelings;
+            if f.hunger >= 400
+                || f.fear >= 400
+                || f.anger >= 400
+                || f.hope >= 400
+                || f.loyalty >= 400
+            {
+                continue;
+            }
+            let mut best: Option<usize> = None;
+            let mut best_people = 0;
+            for (kj, o) in self.groups.iter().enumerate() {
+                if kj == gi
+                    || o.people_id != g.people_id
+                    || phase1[kj] == Action::Work
+                    || phase1[kj] == Action::Follow
+                {
+                    continue;
+                }
+                if o.band.people() > best_people {
+                    best_people = o.band.people();
+                    best = Some(kj);
+                }
+            }
+            if let Some(kj) = best {
+                let region = self.groups[kj].region as i64;
+                let action = phase1[kj];
+                self.groups[gi].choice = Choice::new(action, REASON_FOLLOW, region);
+            }
+        }
+    }
+
     /// A fingerprint of the whole world.
     pub fn hash(&self) -> u64 {
         let mut h = draw(self.seed, self.tick, self.wetness as u64, 0);
@@ -485,6 +613,9 @@ impl World {
                 f.hope,
                 f.loyalty,
                 g.recent_deaths,
+                g.choice.action.code(),
+                g.choice.reason,
+                g.choice.reason_value,
             ];
             for v in vals {
                 h = draw(h, v as u64, gi as u64, 2);

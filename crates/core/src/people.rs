@@ -28,7 +28,13 @@ impl Band {
 
     /// Eat from the store; hunger moves 3/4 toward the shortfall.
     pub fn eat(&mut self) -> i64 {
-        let need = self.need();
+        self.eat_part(1, 1)
+    }
+
+    /// Eat from the store, but with the need scaled by num/den: a group
+    /// that chose to save eats less and keeps more.
+    pub fn eat_part(&mut self, num: i64, den: i64) -> i64 {
+        let need = self.need() * num / den;
         let eaten = need.min(self.store);
         self.store -= eaten;
         let short = if need == 0 { 0 } else { (need - eaten) * 1000 / need };

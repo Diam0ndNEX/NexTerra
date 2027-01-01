@@ -1,6 +1,7 @@
 //! Groups: one people, one kind of work, one region.
 //! Stage 2 replaces the one band per region of stage 1 with these.
 
+use crate::actions::Choice;
 use crate::feelings::Feelings;
 use crate::people::Band;
 use std::cmp::Ordering;
@@ -38,6 +39,8 @@ pub struct Group {
     pub feelings: Feelings,
     /// Deaths in the last few weeks, a fact behind fear.
     pub recent_deaths: i64,
+    /// The action the group decided on, and the reason behind it.
+    pub choice: Choice,
 }
 
 /// Groups live sorted by (region, people_id, work), so equal groups sit together.

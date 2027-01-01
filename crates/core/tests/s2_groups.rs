@@ -1,3 +1,4 @@
+use nexterra_core::actions::Choice;
 use nexterra_core::feelings::Feelings;
 use nexterra_core::group::{merge_small, Group, Work};
 use nexterra_core::land::Kind;
@@ -16,6 +17,7 @@ fn group(region: usize, work: Work, children: i64) -> Group {
         band: band(children),
         feelings: Feelings::default(),
         recent_deaths: 0,
+        choice: Choice::default(),
     }
 }
 

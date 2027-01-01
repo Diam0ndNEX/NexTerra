@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use crate::actions::{Action, Choice};
 use crate::dials::Dials;
 use crate::feelings::Feelings;
 use crate::group::{Group, Work};
@@ -13,7 +14,7 @@ use crate::land::REGIONS;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 4";
+pub const HEADER: &str = "nexterra 5";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -59,7 +60,7 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         let b = &g.band;
         let f = &g.feelings;
         out.push_str(&format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             g.region,
             g.people_id,
             g.work.code(),
@@ -73,7 +74,10 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             f.anger,
             f.hope,
             f.loyalty,
-            g.recent_deaths
+            g.recent_deaths,
+            g.choice.action.code(),
+            g.choice.reason,
+            g.choice.reason_value
         ));
     }
     for i in 0..REGIONS {
@@ -125,7 +129,13 @@ pub fn load(path: &Path) -> io::Result<World> {
     let n_groups = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
     let mut groups = Vec::with_capacity(n_groups);
     for _ in 0..n_groups {
-        let c = cols(lines.next(), 14)?;
+        let c = cols(lines.next(), 17)?;
+        let action = Action::from_code(parse_i64(c[14])?).ok_or_else(invalid)?;
+        let reason = parse_i64(c[15])?;
+        let reason_value = parse_i64(c[16])?;
+        if reason < 0 || reason > 5 || reason_value < 0 || reason_value > 1000 {
+            return Err(invalid());
+        }
         groups.push(Group {
             region: c[0].parse::<usize>().map_err(|_| invalid())?,
             people_id: c[1].parse::<usize>().map_err(|_| invalid())?,
@@ -145,6 +155,7 @@ pub fn load(path: &Path) -> io::Result<World> {
                 loyalty: parse_i64(c[12])?,
             },
             recent_deaths: parse_i64(c[13])?,
+            choice: Choice::new(action, reason, reason_value),
         });
     }
     w.groups = groups;
