@@ -408,8 +408,7 @@ fn serve_conn(mut s: TcpStream, land: &str, snap: &Arc<Mutex<Snapshot>>, ctrl: &
     }
     // The body, if any: part may already sit in the buffer.
     let mut body = String::new();
-    let mut have = buf.len() - header_end;
-    if have > 0 {
+    if buf.len() > header_end {
         body.push_str(&String::from_utf8_lossy(&buf[header_end..]));
     }
     while body.len() < content_length {
@@ -417,7 +416,6 @@ fn serve_conn(mut s: TcpStream, land: &str, snap: &Arc<Mutex<Snapshot>>, ctrl: &
             Ok(0) => break,
             Ok(n) => {
                 body.push_str(&String::from_utf8_lossy(&tmp[..n]));
-                have += n;
             }
             Err(_) => break,
         }

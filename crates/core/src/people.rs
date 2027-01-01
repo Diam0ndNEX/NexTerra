@@ -46,7 +46,7 @@ impl Band {
     pub fn grow(&mut self, seed: u64, tick: u64, region: usize) -> Change {
         let r = |stream: u64| draw(seed, stream, tick, region as u64);
         let h = self.hunger;
-        let births = chance_count(self.adults, 2300 * (1000 - h) / 1000, r(10));
+        let births = chance_count(self.adults, 1500 * (1000 - h) / 1000, r(10));
         let dead_children = chance_count(self.children, 850 + h * 25, r(11));
         let dead_adults = chance_count(self.adults, 250 + h * 10, r(12));
         let dead_old = chance_count(self.old, 1500 + h * 30, r(13));

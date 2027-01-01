@@ -117,8 +117,10 @@ fn groups_obey_stall_or_refuse_by_loyalty_and_fear() {
     assert_eq!(w.groups[0].choice.reason, REASON_LEADER);
     assert_eq!(w.groups[n / 2].choice, Choice::default()); // stalled
     assert_eq!(w.groups[n - 1].choice, Choice::default()); // refused
-    // The refusal is recorded on the leader.
-    assert_eq!(w.leaders[0].as_ref().unwrap().refused, 1);
+    // The refusal is recorded on the leader of the refusing group;
+    // every people has its own leader now.
+    let refuser = w.groups[n - 1].people_id;
+    assert_eq!(w.leaders[refuser].as_ref().unwrap().refused, 1);
 }
 
 #[test]

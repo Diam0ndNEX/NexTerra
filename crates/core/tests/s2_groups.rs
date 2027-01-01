@@ -29,13 +29,13 @@ fn group(region: usize, work: Work, children: i64) -> Group {
 fn starting_world_has_groups_on_land() {
     for seed in 1..=5 {
         let w = World::new(seed);
-        // Every start region holds a hunter and a gatherer group.
-        assert!((4..=8).contains(&w.groups.len()));
+        // Thirty tribes, each with a hunter and a gatherer group.
+        assert_eq!(w.groups.len(), 60, "seed {seed}: groups");
         let mut regions: Vec<usize> = w.groups.iter().map(|g| g.region).collect();
         regions.sort_unstable();
         regions.dedup();
         assert_eq!(w.groups.len(), regions.len() * 2);
-        assert_eq!(w.people(), 125 * regions.len() as i64);
+        assert_eq!(w.people(), 150 * regions.len() as i64);
         for r in &regions {
             let has_h = w.groups.iter().any(|g| g.region == *r && g.work == Work::Hunter);
             let has_g = w.groups.iter().any(|g| g.region == *r && g.work == Work::Gatherer);

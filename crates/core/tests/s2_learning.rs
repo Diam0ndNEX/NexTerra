@@ -109,6 +109,9 @@ fn better_than_the_peers_moves_the_dial_up_and_worse_down() {
 fn the_yearly_moves_hold_the_top_speed() {
     let mut w = World::new(2);
     // Group 0 learns on the protest dial, the rest on the save dial.
+    // Comparisons are within a people: only people 0's two groups
+    // differ from their peers (100k against 10), so only they move;
+    // the other peoples are internally tied and teach nothing.
     w.groups[0].band.store = 100_000;
     w.groups[0].learning.note_choice(0, DIAL_PROTEST, 0, 0, 0, 4);
     for g in w.groups[1..].iter_mut() {
@@ -123,7 +126,7 @@ fn the_yearly_moves_hold_the_top_speed() {
     // The rest wanted -80 on save; the top speed allows -10.
     assert_eq!(w.dials[0].save_food.value, 500 - DIAL_TOP_MAX);
     assert_eq!(w.dials[0].save_food.used, DIAL_TOP_MAX);
-    assert_eq!(w.moves.len(), w.groups.len());
+    assert_eq!(w.moves.len(), 2);
 }
 
 #[test]

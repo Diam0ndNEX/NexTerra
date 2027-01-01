@@ -18,7 +18,7 @@ use crate::memory::{Memories, Memory, MAX_MEMORIES};
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 9";
+pub const HEADER: &str = "nexterra 10";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -172,6 +172,12 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             "{} {} {} {} {} {}\n",
             m.year, m.people, m.dial, m.delta, m.cause_year, m.cause_kind
         ));
+    }
+    // The name of every people, in the order of w.dials.
+    out.push_str(&format!("{}\n", w.names.len()));
+    for n in &w.names {
+        out.push_str(n);
+        out.push('\n');
     }
     // The event log: the next permanent id, then one line per event with
     // its cause. A year total has place -1.
@@ -461,6 +467,18 @@ pub fn load(path: &Path) -> io::Result<World> {
         moves.push(m);
     }
     w.moves = moves;
+    // The name of every people, in the order of w.dials.
+    let n_names = cols(lines.next(), 1)?[0]
+        .parse::<usize>()
+        .map_err(|_| invalid())?;
+    if n_names != n_peoples {
+        return Err(invalid());
+    }
+    let mut names: Vec<String> = Vec::with_capacity(n_names);
+    for _ in 0..n_names {
+        names.push(lines.next().ok_or_else(invalid)?.to_string());
+    }
+    w.names = names;
     // The event log: the next permanent id, then one line per event.
     let next_id = parse_i64(cols(lines.next(), 1)?[0])?;
     if next_id < 0 {

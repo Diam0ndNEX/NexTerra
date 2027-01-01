@@ -22,6 +22,7 @@ The iPad may be slower, because LinuxRunner translates programs. Compare the iPa
 | 2027-01-01 | 2 (S2.4 + S2.5) | iPad (aarch64, LinuxRunner) | 3,865 |
 | 2027-01-01 | 2 (S2.7) | iPad (aarch64, LinuxRunner) | 3,329 |
 | 2027-01-01 | 2 (S2.8 + S2.9) | iPad (aarch64, LinuxRunner) | 3,028 |
+| 2027-01-01 | 3 (S3.1 + S3.2) | iPad (aarch64, LinuxRunner) | 2,879 |
 
 S2.8 records every event and hashes the growing log; the cause lookups
 were made O(1) with per-region caches (t9: 17 min -> 164 s). The drop
@@ -35,3 +36,9 @@ After the S2.2 speed fixes the stage 2 world runs 5,260 ticks a second on the iP
 The S2.4/S2.5 world runs 3,865 ticks a second on the iPad. The drop from 5,260 is structural, not a regression: S2.4 added a weekly sharing pass and the four-weekly decision pass, and S2.5 added weekly memory triggers; all are O(n) over the same groups the weekly loop already walked. The stage 2 budget of 6,000 was already missed at 5,260 (see the throttling note above); 3,865 leaves headroom for the stage 3 budget of 2,000.
 
 The S2.7 world runs 3,329 ticks a second on the iPad. The drop from 3,865 is structural: the leaders add a 13-week beat, a weekly per-leader trait-shift guard and a situation-dependent loyalty target, all O(n) over the same groups the weekly loop already walked. The stage 2 budget of 6,000 stays missed for the reasons above; 3,329 leaves ample headroom for the stage 3 budget of 2,000.
+
+The S3.1/S3.2 world runs 2,879 ticks a second on the iPad. The
+drop from 3,028 is structural: thirty tribes mean 60 active groups
+instead of 4, all doing the same weekly arithmetic, and the route
+matrix (500 Dijkstra runs) is built once at world creation, never
+per step. The stage-3 budget of 2,000 still has ample headroom.

@@ -12,4 +12,6 @@ pub mod memory;
 pub mod learning;
 pub mod leaders;
 pub mod events;
+pub mod names;
+pub mod routes;
 pub mod save;

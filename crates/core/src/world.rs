@@ -16,9 +16,11 @@ use crate::events::{
     EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PROTEST, SQUASH_PERIOD_YEARS,
 };
 use crate::group::{merge_small, Group, Work};
-use crate::land::{generate, Region, REGIONS};
+use crate::land::{generate, Region, REGIONS, WIDTH};
+use crate::names::tribe_name;
 use crate::people::Band;
 use crate::rng::draw;
+use crate::routes;
 use crate::weather::{local_wetness, next_wetness, season};
 
 /// At most this many groups may exist.
@@ -42,12 +44,21 @@ pub struct World {
     pub wetness: i64,
     pub land: Vec<Region>,
     pub wild: Vec<i64>,
+    /// The cheapest path between every pair of regions, flat:
+    /// `routes[a * REGIONS + b]`, -1 when unreachable. Derived state:
+    /// built from the land, never saved, rebuilt after a load.
+    pub routes: Vec<i64>,
+    /// Set when something changes the travel costs; the yearly step
+    /// then rebuilds the matrix at most once.
+    pub routes_dirty: bool,
     pub groups: Vec<Group>,
     /// One set of dials per people, indexed by people_id.
     pub dials: Vec<Dials>,
     /// One leader slot per people, indexed by people_id, beside the
     /// dials. Empty until a group's support passes 600.
     pub leaders: Vec<Option<Leader>>,
+    /// The generated name of every people, indexed by people_id.
+    pub names: Vec<String>,
     /// Every dial move learning has produced, with its cause.
     pub moves: Vec<LearningMove>,
     /// The event log: what happened, when, where, and why.
@@ -71,55 +82,69 @@ impl World {
     pub fn new(seed: u64) -> World {
         let land = generate(seed);
         let wild = land.iter().map(fullest).collect();
-        let mut groups: Vec<Group> = Vec::new();
 
-        // Home: largest own + neighbour capacity, ties to the lower number.
-        let score = |i: usize| -> i64 {
-            land[i].capacity
-                + land[i].neighbors.iter().map(|&j| land[j].capacity).sum::<i64>()
-        };
-        let mut home = 0usize;
-        for i in 1..REGIONS {
-            if score(i) > score(home) {
-                home = i;
+        // Thirty tribes, far apart, biggest land masses first. A land
+        // mass is a connected set of non-water regions; the candidate
+        // order prefers big masses, so "at least 30 regions" holds
+        // wherever the land allows. Homes keep a squared grid distance
+        // of at least 16 (4 apart); when the land cannot hold 30 that
+        // far apart, the distance relaxes to 9, then 4, then 1.
+        const TRIBES: usize = 30;
+        let mass = Self::land_mass_sizes(&land);
+        let mut cand: Vec<usize> = (0..REGIONS).filter(|&i| land[i].capacity > 0).collect();
+        cand.sort_by(|&a, &b| {
+            mass[b]
+                .cmp(&mass[a])
+                .then(land[b].capacity.cmp(&land[a].capacity))
+                .then(a.cmp(&b))
+        });
+        let mut homes: Vec<usize> = Vec::new();
+        let mut min_d2 = 16i64;
+        loop {
+            homes.clear();
+            for &c in &cand {
+                if homes.len() == TRIBES {
+                    break;
+                }
+                let cx = (c % WIDTH) as i64;
+                let cy = (c / WIDTH) as i64;
+                let far = homes.iter().all(|&h| {
+                    let dx = cx - (h % WIDTH) as i64;
+                    let dy = cy - (h / WIDTH) as i64;
+                    dx * dx + dy * dy >= min_d2
+                });
+                if far {
+                    homes.push(c);
+                }
             }
+            if homes.len() >= TRIBES || min_d2 == 1 {
+                break;
+            }
+            min_d2 = if min_d2 == 16 { 9 } else if min_d2 == 9 { 4 } else { 1 };
         }
-        // Up to 3 neighbours with capacity above 0, largest first, ties lower first.
-        let mut nb: Vec<usize> = land[home]
-            .neighbors
-            .iter()
-            .copied()
-            .filter(|&j| land[j].capacity > 0)
-            .collect();
-        nb.sort_by(|&a, &b| land[b].capacity.cmp(&land[a].capacity).then(a.cmp(&b)));
-        nb.truncate(3);
+        // People are numbered by home region, so the lowest home is
+        // always people 0 and every test that touches dials[0] means
+        // the first tribe.
+        homes.sort();
 
-        let mut homes = vec![home];
-        homes.extend(nb);
-        for i in homes {
-            // Every start region gets both kinds: hunters take the floor
-            // halves, gatherers the rest.
-            let b = Band { children: 45, adults: 65, old: 15, store: 5000, hunger: 0 };
-            let hunters = Band {
-                children: b.children / 2,
-                adults: b.adults / 2,
-                old: b.old / 2,
-                store: b.store / 2,
-                hunger: 0,
-            };
-            let gatherers = Band {
-                children: b.children - b.children / 2,
-                adults: b.adults - b.adults / 2,
-                old: b.old - b.old / 2,
-                store: b.store - b.store / 2,
-                hunger: 0,
-            };
-            for (work, band) in [(Work::Hunter, hunters), (Work::Gatherer, gatherers)] {
+        // Every tribe: 150 people in one region, hunters and gatherers
+        // each half, its own dials, its own generated name.
+        let mut groups: Vec<Group> = Vec::new();
+        let mut dials: Vec<Dials> = Vec::with_capacity(homes.len());
+        let mut names: Vec<String> = Vec::with_capacity(homes.len());
+        for (t, &home) in homes.iter().enumerate() {
+            for work in [Work::Hunter, Work::Gatherer] {
                 groups.push(Group {
-                    region: i,
-                    people_id: 0,
+                    region: home,
+                    people_id: t,
                     work,
-                    band,
+                    band: Band {
+                        children: 27,
+                        adults: 39,
+                        old: 9,
+                        store: 2500,
+                        hunger: 0,
+                    },
                     feelings: Feelings::default(),
                     recent_deaths: 0,
                     choice: Choice::default(),
@@ -127,29 +152,61 @@ impl World {
                     learning: Learning::new(),
                 });
             }
+            dials.push(Dials::new(500));
+            names.push(tribe_name(seed, t));
         }
         groups.sort();
 
         let mut ledger = Ledger::default();
         ledger.start_people = groups.iter().map(|g| g.band.people()).sum();
         ledger.start_food = groups.iter().map(|g| g.band.store).sum();
-        // One people for now; every dial starts neutral and tunable.
-        let dials = vec![Dials::new(500)];
+        let routes = routes::build(&land);
         World {
             seed,
             tick: 0,
             wetness: 1000,
             land,
             wild,
+            routes,
+            routes_dirty: false,
             groups,
             dials,
-            leaders: vec![None],
+            leaders: vec![None; homes.len()],
+            names,
             moves: Vec::new(),
             events: EventLog::new(),
             famine_cache: vec![(-1, i64::MIN); REGIONS],
             spike_cache: vec![(-1, i64::MIN); REGIONS],
             ledger,
         }
+    }
+
+    /// The size of the land mass (connected non-water component) each
+    /// region belongs to. Water has capacity 0.
+    fn land_mass_sizes(land: &[Region]) -> Vec<usize> {
+        let mut size = vec![0usize; REGIONS];
+        let mut stack: Vec<usize> = Vec::new();
+        for start in 0..REGIONS {
+            if land[start].capacity == 0 || size[start] > 0 {
+                continue;
+            }
+            let mut comp: Vec<usize> = Vec::new();
+            stack.push(start);
+            size[start] = usize::MAX; // visited marker
+            while let Some(i) = stack.pop() {
+                comp.push(i);
+                for &j in &land[i].neighbors {
+                    if land[j].capacity > 0 && size[j] == 0 {
+                        size[j] = usize::MAX;
+                        stack.push(j);
+                    }
+                }
+            }
+            for &i in &comp {
+                size[i] = comp.len();
+            }
+        }
+        size
     }
 
     /// Rebuild the cause caches from the event log. A loaded file has
@@ -243,6 +300,12 @@ impl World {
                 // The caches point at log entries; squash removes some,
                 // so they are rebuilt from what stands.
                 self.rebuild_event_caches();
+            }
+            // Routes are rebuilt at most once a year, and only when
+            // something set the dirty flag.
+            if self.routes_dirty {
+                self.routes = routes::build(&self.land);
+                self.routes_dirty = false;
             }
         }
         // a. wild food grows in every region. A region already at its fullest
@@ -1121,6 +1184,13 @@ impl World {
             h = draw(h, e.kind as u64, ei as u64, 40);
             h = draw(h, e.size as u64, ei as u64, 41);
             h = draw(h, e.cause as u64, ei as u64, 42);
+        }
+        // The tribe names are part of the history too.
+        h = draw(h, self.names.len() as u64, 0, 43);
+        for (ni, n) in self.names.iter().enumerate() {
+            for (ci, c) in n.chars().enumerate() {
+                h = draw(h, c as u64, ni as u64 * 16 + ci as u64, 44);
+            }
         }
         h
     }

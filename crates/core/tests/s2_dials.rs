@@ -66,11 +66,13 @@ fn a_new_year_restores_the_speed() {
 }
 
 #[test]
-fn world_starts_with_one_neutral_people() {
+fn world_starts_with_thirty_neutral_peoples() {
     let w = World::new(1);
-    assert_eq!(w.dials.len(), 1, "one people at the start");
-    for v in w.dials[0].values() {
-        assert_eq!(v, 500);
+    assert_eq!(w.dials.len(), 30, "thirty peoples at the start");
+    for d in w.dials.iter() {
+        for v in d.values() {
+            assert_eq!(v, 500);
+        }
     }
 }
 
@@ -97,7 +99,7 @@ fn save_and_load_keep_the_dials() {
     w.dials[0].courage.push(-3);
     save(&w, &p).unwrap();
     let w2 = load(&p).unwrap();
-    assert_eq!(w2.dials.len(), 1);
+    assert_eq!(w2.dials.len(), 30);
     assert_eq!(w2.dials[0].values(), w.dials[0].values());
     assert_eq!(w2.dials[0].share_food.used, 4);
     assert_eq!(w2.dials[0].courage.used, 3);

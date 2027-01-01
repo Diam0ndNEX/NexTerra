@@ -56,10 +56,12 @@ fn why_walks_the_cause_chain() {
         l[1].starts_with(&format!("event {first} year 30 place 0 kind 6 size 12 cause -1")),
         "{out}"
     );
-    // why on an unknown id says it is gone.
-    let (ok, out) = run(&["why", "--save", p, "9999"]);
+    // why on an unknown id says it is gone. Thirty tribes make far more
+    // events than the old single people, so the probe id must be far
+    // above anything 30 years of any world can reach.
+    let (ok, out) = run(&["why", "--save", p, "1000000"]);
     assert!(ok);
-    assert_eq!(out.trim(), "event 9999 is gone (squashed away)");
+    assert_eq!(out.trim(), "event 1000000 is gone (squashed away)");
     // why with no event number fails.
     assert!(!run(&["why"]).0);
     let _ = std::fs::remove_file(p);
