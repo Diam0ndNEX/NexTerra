@@ -16,3 +16,4 @@ The iPad may be slower, because LinuxRunner translates programs. Compare the iPa
 
 | Date | Stage | Device | Ticks a second |
 | --- | --- | --- | --- |
+| 2027-01-01 | 1 (reference version) | 2.1 GHz cloud core | 60,000 |

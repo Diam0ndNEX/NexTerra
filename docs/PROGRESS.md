@@ -12,6 +12,9 @@
 - [ ] T7 Save and load
 - [ ] T8 The program you can run
 - [ ] T9 A thousand years
+
+## Later stages (rules in `docs/stages/`)
+
 - [ ] Stage 2: Minds (tick the small tasks in `docs/stages/S2.md`)
 - [ ] Stage 3: Many peoples (tick the small tasks in `docs/stages/S3.md`)
 - [ ] Stage 4: The painted atlas (tick the small tasks in `docs/stages/S4.md`)

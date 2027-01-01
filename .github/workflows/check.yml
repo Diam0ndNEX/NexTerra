@@ -1,7 +1,7 @@
 name: check
 on:
   push:
-    paths: ["crates/**", "Cargo.*", "check.sh", "tests.sha256", "docs/PROGRESS.md", ".github/workflows/check.yml"]
+    paths: ["crates/**", "Cargo.*", "check.sh", "tests.sha256", "*.sh", "fingerprints.txt", "docs/PROGRESS.md", ".github/workflows/check.yml"]
   workflow_dispatch:
 concurrency:
   group: check-${{ github.ref }}
@@ -12,8 +12,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Test every finished task of stage 1
+      - name: Test what is finished
         run: |
+          if grep -q '^- \[x\] T9' docs/PROGRESS.md; then ./check.sh all; exit; fi
           n=$(grep -oE '^- \[x\] T[1-9]' docs/PROGRESS.md | grep -oE '[1-9]$' | sort -n | tail -n1)
           if [ -z "$n" ]; then echo "No finished task yet"; exit 0; fi
           ./check.sh "$n"
+      - name: Same history here as on the iPad
+        run: if [ -f fingerprints.txt ]; then ./same.sh; fi

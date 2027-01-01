@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Usage: ./check.sh 3   -> runs the tests of tasks 1 to 3
+# Usage: ./check.sh 3    -> runs the tests of stage 1, tasks 1 to 3
+#        ./check.sh all  -> runs every test there is (use this from stage 2 on)
 cd "$(dirname "$0")" || exit 1
-last="${1:?give a task number from 1 to 9}"
-case "$last" in [1-9]) ;; *) echo "task number must be 1 to 9"; exit 1 ;; esac
+last="${1:?give a task number from 1 to 9, or all}"
+case "$last" in [1-9]|all) ;; *) echo "use a task number from 1 to 9, or all"; exit 1 ;; esac
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+if [ "$last" = all ]; then
+  if cargo test --release -q --workspace > check.log 2>&1; then echo "ALL PASS"; exit 0; fi
+  echo "FAIL (first problems below, everything is in check.log)"
+  grep -nE "^error|panicked at|^  *--> |test result: F" -A4 check.log | head -n 120; exit 1
+fi
 if ! sha256sum --quiet -c tests.sha256 >/dev/null 2>&1; then
   echo "FAIL: a test file or check file was changed. Undo it with: git checkout -- crates/*/tests tests.sha256"; exit 1
 fi
