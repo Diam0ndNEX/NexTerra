@@ -7,7 +7,7 @@
 - [x] T2 Land
 - [x] T3 Weather
 - [x] T4 People
-- [ ] T5 The world and its weekly step
+- [x] T5 The world and its weekly step
 - [ ] T6 Migration
 - [ ] T7 Save and load
 - [ ] T8 The program you can run
@@ -29,3 +29,4 @@
 - T2: land.rs — hex neighbours, 3-round smoothed noise ranks for height/moisture, kind thresholds and capacity ranges; reference sum 67732 matches.
 - T3: weather.rs — seasonal curve (peak week 26), wetness drift+shock clamped 400..1500, local wetness 800..1200.
 - T4: people.rs — Band with eat() (hunger 3/4 toward shortfall) and grow() (births, age-specific deaths, aging); books stay balanced.
+- T5: world.rs — World::new picks home + up to 3 rich neighbours, weekly step grows wild food, gathers, eats, spoils, grows; full ledgers and hash fingerprint.
