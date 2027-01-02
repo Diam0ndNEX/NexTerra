@@ -2,29 +2,33 @@
 //! Stage 2: one band per region is replaced by groups (people, work, region).
 //! Every good has a ledger entry, so nothing appears or vanishes unseen.
 
-use crate::actions::{Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_LEADER, REASON_MOVE_EARLY, REASON_SAVE_FOOD, REASON_SHARE_FOOD};
+use crate::actions::{
+    Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_LEADER, REASON_MOVE_EARLY,
+    REASON_SAVE_FOOD, REASON_SHARE_FOOD,
+};
+use crate::beliefs;
 use crate::dials::Dials;
-use crate::feelings::Feelings;
 use crate::events;
+use crate::events::{
+    EventLog, EV_BREAKAWAY, EV_CONQUEST, EV_DEATH_SPIKE, EV_DISCOVERY, EV_FAMINE, EV_GROUP_DEATH,
+    EV_LEADER_FALL, EV_LEADER_RISE, EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PEOPLE_JOIN,
+    EV_PEOPLE_SPLIT, EV_PLAGUE, EV_PROTEST, EV_REPORT, EV_UNION, EV_WAR, SQUASH_PERIOD_YEARS,
+};
+use crate::feelings::Feelings;
 use crate::god;
 use crate::goods;
-use crate::learning::{dial_for, score, Learning, LearningMove, PendingCheck, LEARN_STEP};
-use crate::leaders::{
-    obedience, shift_trait, Leader, ORDER_MOVE, ORDER_PUNISH, ORDER_SHARE, ORDER_PERIOD,
-    SUPPORT_RISE, TRAIT_CAUTIOUS, TRAIT_RUTHLESS,
-};
-use crate::memory::{
-    Memories, Memory, MEM_DEATHS, MEM_MOVE, MEM_PLAGUE, MEM_PROTEST, MEM_STARVATION, MEM_WAR,
-};
-use crate::events::{
-    EventLog, EV_BREAKAWAY, EV_CONQUEST, EV_DEATH_SPIKE, EV_DISCOVERY, EV_FAMINE,
-    EV_GROUP_DEATH, EV_LEADER_FALL, EV_LEADER_RISE, EV_MERGE, EV_MIGRATION, EV_MOVE,
-    EV_PEOPLE_JOIN, EV_PEOPLE_SPLIT, EV_PLAGUE, EV_PROTEST, EV_REPORT, EV_UNION, EV_WAR,
-    SQUASH_PERIOD_YEARS,
-};
 use crate::group::{merge_small, Group, Work};
 use crate::knowledge;
 use crate::land::{generate, Kind, Region, REGIONS, WIDTH};
+use crate::leaders::{
+    obedience, shift_trait, Leader, ORDER_MOVE, ORDER_PERIOD, ORDER_PUNISH, ORDER_SHARE,
+    SUPPORT_RISE, TRAIT_CAUTIOUS, TRAIT_RUTHLESS,
+};
+use crate::learning::{dial_for, score, Learning, LearningMove, PendingCheck, LEARN_STEP};
+use crate::memory::{
+    Memories, Memory, MEM_DEATHS, MEM_MOVE, MEM_PLAGUE, MEM_PROTEST, MEM_STARVATION, MEM_WAR,
+};
+use crate::myths;
 use crate::names::tribe_name;
 use crate::people::Band;
 use crate::rng::{chance_count, draw};
@@ -154,6 +158,18 @@ pub struct World {
     pub god_actions: Vec<god::GodAction>,
     /// S5.1: how many god actions have been applied already.
     pub god_done: usize,
+    /// S6.1: one belief bank per people, indexed by people_id.
+    /// Saved and hashed.
+    pub beliefs: Vec<beliefs::BeliefBank>,
+    /// S6.2: one religion slot per people, indexed by people_id.
+    /// Saved and hashed.
+    pub religions: Vec<Option<beliefs::Religion>>,
+    /// S6.3: one legend bank per people, indexed by people_id.
+    /// Saved and hashed.
+    pub myths: Vec<myths::MythBank>,
+    /// S6.3: a legend war queued by the yearly beat and fought by the
+    /// next war beat. Saved and hashed.
+    pub legend_war: Option<(usize, usize)>,
 }
 
 /// The fullest wild food a region can hold.
@@ -196,7 +212,10 @@ impl World {
         let year = self.year() as i64;
         match a.kind {
             god::GOD_RAIN => {
-                self.wetness = self.wetness.max(800);
+                // S6.6: the god's power grows with the number of
+                // believers; few believers mean a weak rain.
+                let power = self.believer_power();
+                self.wetness = self.wetness.max(400 + 4 * power);
                 let mut fed = 0i64;
                 for i in 0..REGIONS {
                     if a.region >= 0 && i as i64 != a.region {
@@ -206,24 +225,29 @@ impl World {
                         continue;
                     }
                     let full = self.farm_fullest(i);
-                    self.wild[i] = (self.wild[i] + self.capacity_eff(i) * 4).min(full);
+                    self.wild[i] =
+                        (self.wild[i] + self.capacity_eff(i) * (2 + power / 500)).min(full);
                     for g in self.groups.iter() {
                         if g.region == i {
                             fed += g.band.adults + g.band.children;
                         }
                     }
                 }
-                self.events.record(year, a.region, events::EV_GOD_RAIN, fed, -1);
+                self.events
+                    .record(year, a.region, events::EV_GOD_RAIN, fed, -1);
             }
             god::GOD_DROUGHT => {
-                self.wetness = self.wetness.min(100);
+                // S6.6: few believers mean a weak drought.
+                let power = self.believer_power();
+                self.wetness = self.wetness.min(100 + (1000 - power) / 10);
                 let mut hungry = 0i64;
                 for g in self.groups.iter() {
                     if a.region < 0 || g.region as i64 == a.region {
                         hungry += g.band.adults + g.band.children;
                     }
                 }
-                self.events.record(year, a.region, events::EV_GOD_DROUGHT, hungry, -1);
+                self.events
+                    .record(year, a.region, events::EV_GOD_DROUGHT, hungry, -1);
             }
             god::GOD_PLAGUE => {
                 let target = if a.region >= 0 {
@@ -241,7 +265,8 @@ impl World {
                     g.band.adults -= lost;
                     dead += lost;
                 }
-                self.events.record(year, target as i64, events::EV_GOD_PLAGUE, dead, -1);
+                self.events
+                    .record(year, target as i64, events::EV_GOD_PLAGUE, dead, -1);
             }
             god::GOD_GENIUS => {
                 let p = if a.people >= 0 {
@@ -260,8 +285,7 @@ impl World {
                     }
                     if k >= 0 {
                         let d = k as usize;
-                        self.skills[p][d] =
-                            (self.skills[p][d] as i64 + 150).min(1000) as i16;
+                        self.skills[p][d] = (self.skills[p][d] as i64 + 150).min(1000) as i16;
                     }
                     let mut pop = 0i64;
                     for g in self.groups.iter() {
@@ -294,7 +318,8 @@ impl World {
                             pop += g.band.adults + g.band.children;
                         }
                     }
-                    self.events.record(year, -1, events::EV_GOD_PROPHET, pop, -1);
+                    self.events
+                        .record(year, -1, events::EV_GOD_PROPHET, pop, -1);
                 }
             }
             _ => {
@@ -472,7 +497,13 @@ impl World {
             if homes.len() >= TRIBES || min_d2 == 1 {
                 break;
             }
-            min_d2 = if min_d2 == 16 { 9 } else if min_d2 == 9 { 4 } else { 1 };
+            min_d2 = if min_d2 == 16 {
+                9
+            } else if min_d2 == 9 {
+                4
+            } else {
+                1
+            };
         }
         // People are numbered by home region, so the lowest home is
         // always people 0 and every test that touches dials[0] means
@@ -542,7 +573,10 @@ impl World {
         let coastal: Vec<bool> = (0..REGIONS)
             .map(|i| {
                 land[i].kind != Kind::Water
-                    && land[i].neighbors.iter().any(|&k| land[k].kind == Kind::Water)
+                    && land[i]
+                        .neighbors
+                        .iter()
+                        .any(|&k| land[k].kind == Kind::Water)
             })
             .collect();
         // Derived: one bitmask per discovery of the earlier discoveries
@@ -560,8 +594,8 @@ impl World {
         // Goods: every region's fixed deposit by its kind, stocks empty.
         let mut deposits: Vec<[i64; goods::N]> = Vec::with_capacity(REGIONS);
         for r in land.iter() {
-            let coastal = r.kind != Kind::Water
-                && r.neighbors.iter().any(|&k| land[k].kind == Kind::Water);
+            let coastal =
+                r.kind != Kind::Water && r.neighbors.iter().any(|&k| land[k].kind == Kind::Water);
             deposits.push(goods::deposit_of(r.kind, coastal));
         }
         let stocks = vec![[0i64; goods::N]; REGIONS];
@@ -610,6 +644,12 @@ impl World {
             ledger,
             god_actions: Vec::new(),
             god_done: 0,
+            beliefs: (0..homes.len())
+                .map(|_| beliefs::BeliefBank::new())
+                .collect(),
+            religions: vec![None; homes.len()],
+            myths: (0..homes.len()).map(|_| myths::MythBank::new()).collect(),
+            legend_war: None,
         }
     }
 
@@ -673,6 +713,16 @@ impl World {
     }
 
     /// Regions where people live.
+    /// S6: the region a people lives in, taken from its groups;
+    /// None when the people has no living group. Unlike homes(),
+    /// this is exact per people and never shifts when a people dies.
+    fn home_of(&self, pp: usize) -> Option<usize> {
+        self.groups
+            .iter()
+            .find(|g| g.people_id == pp)
+            .map(|g| g.region)
+    }
+
     pub fn homes(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self
             .groups
@@ -742,6 +792,12 @@ impl World {
             // S3.8: countries control, break away, union and govern.
             self.disease_beat();
             self.country_beat();
+            // S6.1/S6.2: beliefs form around unusual events, and
+            // religions grow, spread and rule from them.
+            self.beliefs_beat();
+            // S6.3: fading memories pass into legend, legends move
+            // dials, and a strong legend can start a war.
+            self.myths_beat();
             // Every fifty years the old small events squash into yearly
             // totals, keeping every event a kept one points to.
             let y = self.year() as i64;
@@ -862,11 +918,8 @@ impl World {
             // spiking within the four-week window. A strong event also
             // shifts a trait of the people's leader, if one stands.
             if g.band.hunger >= 700 && hunger_before < 700 {
-                g.memories.remember(Memory::new(
-                    MEM_STARVATION,
-                    year,
-                    g.band.hunger,
-                ));
+                g.memories
+                    .remember(Memory::new(MEM_STARVATION, year, g.band.hunger));
                 // An event: the group crossed into starvation.
                 let people = g.band.people();
                 let fid = self.events.record(year, i as i64, EV_FAMINE, people, -1);
@@ -885,9 +938,9 @@ impl World {
                 // region within four years is its cause, if one stands.
                 let (fid, fyear) = self.famine_cache[i];
                 let cause = if fyear >= year - 4 { fid } else { -1 };
-                let sid = self
-                    .events
-                    .record(year, i as i64, EV_DEATH_SPIKE, g.recent_deaths, cause);
+                let sid =
+                    self.events
+                        .record(year, i as i64, EV_DEATH_SPIKE, g.recent_deaths, cause);
                 self.spike_cache[i] = (sid, year);
                 if !shifted_this_week[pid] {
                     shifted_this_week[pid] = true;
@@ -914,7 +967,8 @@ impl World {
             if syear >= year - 10 && sid > cause {
                 cause = sid;
             }
-            self.events.record(year, region as i64, EV_GROUP_DEATH, people, cause);
+            self.events
+                .record(year, region as i64, EV_GROUP_DEATH, people, cause);
             self.groups.remove(gi);
         }
         // c2. sharing: a group that chose to share moves a twentieth of its
@@ -1111,7 +1165,8 @@ impl World {
                 self.skills[t][d] = s as i16;
                 if s >= 1000 {
                     self.made[t][d] = true;
-                    self.events.record(year, h as i64, EV_DISCOVERY, 1, d as i64);
+                    self.events
+                        .record(year, h as i64, EV_DISCOVERY, 1, d as i64);
                     if d == knowledge::BOATS {
                         self.boats[t] = true;
                         self.routes_dirty = true;
@@ -1328,6 +1383,15 @@ impl World {
             self.war_cooldown.push(0);
             self.war_debt.push(0);
             self.plague_resistant.push(false);
+            // S6.2: the religion splits with the people; the banks
+            // travel with it.
+            self.beliefs.push(self.beliefs[old].clone());
+            self.religions
+                .push(self.religions[old].clone().map(|mut r| {
+                    r.faith = r.faith / 2;
+                    r
+                }));
+            self.myths.push(self.myths[old].clone());
             self.groups[gi].people_id = t;
             self.groups[gi].apart_years = 0;
             self.events.record(
@@ -1418,9 +1482,8 @@ impl World {
                             // The group joins the majority people.
                             self.groups[k].people_id = maj;
                             self.groups[k].blend_years = 0;
-                            self.events.record(
-                                year, region as i64, EV_PEOPLE_JOIN, np, -1,
-                            );
+                            self.events
+                                .record(year, region as i64, EV_PEOPLE_JOIN, np, -1);
                             changed = true;
                         }
                     } else {
@@ -1457,7 +1520,12 @@ impl World {
                 largest = n;
             }
         }
-        let wars = self.events.events.iter().filter(|e| e.kind == EV_WAR).count();
+        let wars = self
+            .events
+            .events
+            .iter()
+            .filter(|e| e.kind == EV_WAR)
+            .count();
         let collapses = self
             .events
             .events
@@ -1475,6 +1543,11 @@ impl World {
     /// losses, debt or a changed mind; the event log and the memories
     /// say who did what to whom.
     pub fn war_step(&mut self) {
+        // S6.3: a legend started a war; the legend's people march on
+        // the people the legend blames.
+        if let Some((atk, def)) = self.legend_war.take() {
+            self.legend_war_fight(atk, def);
+        }
         const RATIO_NUM: i64 = 3; // the attacker needs one and a half times
         const RATIO_DEN: i64 = 2;
         const LOSS_DIV: i64 = 8;
@@ -1584,7 +1657,8 @@ impl World {
             // Remember who did what to whom: the event log says the
             // attacker, and the memories of the defender name him too.
             let losses = loss_a + loss_d;
-            self.events.record(year, region as i64, EV_WAR, losses, atk as i64);
+            self.events
+                .record(year, region as i64, EV_WAR, losses, atk as i64);
             for gi in 0..self.groups.len() {
                 let g = &mut self.groups[gi];
                 if g.region == region && g.people_id == def {
@@ -1598,6 +1672,397 @@ impl World {
                 }
             }
             by_rp[region] = entries;
+        }
+    }
+
+    /// S6.3: fight the war a legend started. The two peoples meet
+    /// where they can; if they cannot meet, the legend fades unused.
+    fn legend_war_fight(&mut self, atk: usize, def: usize) {
+        let year = self.year() as i64;
+        // Where can they meet? A region both peoples hold.
+        let mut region = usize::MAX;
+        let mut adults_a = 0i64;
+        let mut adults_d = 0i64;
+        for r in 0..REGIONS {
+            let mut a = 0i64;
+            let mut d = 0i64;
+            for g in self.groups.iter() {
+                if g.region != r {
+                    continue;
+                }
+                if g.people_id == atk {
+                    a += g.band.adults;
+                }
+                if g.people_id == def {
+                    d += g.band.adults;
+                }
+            }
+            if a >= 20 && d >= 20 {
+                region = r;
+                adults_a = a;
+                adults_d = d;
+                break;
+            }
+        }
+        if region == usize::MAX {
+            return; // the legend fades unused
+        }
+        // The battle: equal strength, so both lose a like share.
+        const LOSS_DIV: i64 = 8;
+        let loss_a = adults_a / 2 / LOSS_DIV;
+        let loss_d = adults_d / 2 / LOSS_DIV;
+        self.war_losses(region, atk, loss_a);
+        self.war_losses(region, def, loss_d);
+        self.war_cooldown[atk] = year + 10;
+        self.war_cooldown[def] = year + 10;
+        let losses = loss_a + loss_d;
+        self.events.record(
+            year,
+            region as i64,
+            events::EV_LEGEND_WAR,
+            losses,
+            atk as i64,
+        );
+        // The defender remembers the attack, as in any war.
+        for gi in 0..self.groups.len() {
+            let g = &mut self.groups[gi];
+            if g.region == region && g.people_id == def {
+                let mut m = Memory::new(MEM_WAR, year, losses.clamp(1, 1000));
+                m.who = if self.leaders[atk].is_some() {
+                    atk as i64 + 1
+                } else {
+                    0
+                };
+                g.memories.remember(m);
+            }
+        }
+    }
+
+    /// The strength of a people's newest death memory, from the
+    /// memories of its groups.
+    pub fn death_memory(&self, pp: usize) -> i64 {
+        let mut best = 0i64;
+        for g in self.groups.iter() {
+            if g.people_id != pp {
+                continue;
+            }
+            for m in g.memories.items.iter() {
+                if m.kind == MEM_DEATHS && m.strength > best {
+                    best = m.strength;
+                }
+            }
+        }
+        best
+    }
+
+    /// S6.6: the god's power, 500 to 1000, grows with the number of
+    /// peoples that hold beliefs.
+    fn believer_power(&self) -> i64 {
+        let n = self.dials.len().max(1);
+        let believers = self.beliefs.iter().filter(|b| b.total() >= 200).count();
+        500 + 500 * believers as i64 / n as i64
+    }
+
+    /// S6.1/S6.2: once a year, beliefs form around unusual events,
+    /// religions grow from shared beliefs, spread along trade routes,
+    /// and their rules take effect. Silence fades faith.
+    fn beliefs_beat(&mut self) {
+        let year = self.year() as i64;
+        let n = self.dials.len();
+        // Belief banks fade first.
+        for b in self.beliefs.iter_mut() {
+            b.fade_year();
+        }
+        // What last year's belief-worthy events were about.
+        let worth = |e: &events::Event| -> Option<i64> {
+            match e.kind {
+                events::EV_FAMINE if e.size >= 50 => Some(beliefs::WANT_FOOD),
+                events::EV_DEATH_SPIKE if e.size >= 50 => Some(beliefs::WANT_SAFETY),
+                events::EV_PLAGUE if e.size >= 20 => Some(beliefs::WANT_SAFETY),
+                events::EV_CONQUEST if e.size >= 5 => Some(beliefs::WANT_LAND),
+                events::EV_GOD_RAIN | events::EV_GOD_DROUGHT => Some(beliefs::WANT_FOOD),
+                events::EV_GOD_PLAGUE
+                | events::EV_GOD_GENIUS
+                | events::EV_GOD_PROPHET
+                | events::EV_GOD_SIGN => Some(beliefs::WANT_SAFETY),
+                events::EV_LEADER_RISE | events::EV_LEADER_FALL => Some(beliefs::WANT_UNKNOWN),
+                _ => None,
+            }
+        };
+        let mut formed_this_year = vec![false; n];
+        // One belief per people per event; the explanation follows the
+        // people's dials and its death memories.
+        for ei in 0..self.events.events.len() {
+            let e = &self.events.events[ei];
+            if e.year < year - 1 {
+                continue;
+            }
+            let want = match worth(&e) {
+                Some(w) => w,
+                None => continue,
+            };
+            let strength = match e.kind {
+                events::EV_FAMINE | events::EV_DEATH_SPIKE | events::EV_PLAGUE => e.size * 4,
+                events::EV_CONQUEST => e.size * 40,
+                events::EV_GOD_RAIN
+                | events::EV_GOD_DROUGHT
+                | events::EV_GOD_PLAGUE
+                | events::EV_GOD_GENIUS
+                | events::EV_GOD_PROPHET
+                | events::EV_GOD_SIGN => 400,
+                _ => 300,
+            };
+            // Who was there: the peoples with groups at the place.
+            let mut affected: Vec<usize> = Vec::new();
+            if e.place >= 0 {
+                for g in self.groups.iter() {
+                    if g.region == e.place as usize && !affected.contains(&g.people_id) {
+                        affected.push(g.people_id);
+                    }
+                }
+            } else {
+                for g in self.groups.iter() {
+                    if !affected.contains(&g.people_id) {
+                        affected.push(g.people_id);
+                    }
+                }
+            }
+            for &pp in &affected {
+                if self.beliefs[pp].items.iter().any(|b| b.event_id == e.id) {
+                    continue;
+                }
+                let deaths = self.death_memory(pp);
+                let has_leader = self.leaders[pp].is_some();
+                let b = beliefs::explain(
+                    &self.dials[pp],
+                    deaths,
+                    has_leader,
+                    pp,
+                    e.kind,
+                    want,
+                    e.id,
+                    year,
+                    strength,
+                );
+                self.beliefs[pp].remember(b);
+                formed_this_year[pp] = true;
+            }
+        }
+        // S6.2: religions grow from shared beliefs.
+        for pp in 0..n {
+            let total = self.beliefs[pp].total();
+            if self.religions[pp].is_none() && total >= beliefs::FAITH_FOUND {
+                let kind = self.beliefs[pp]
+                    .items
+                    .first()
+                    .map(|b| b.kind)
+                    .unwrap_or(beliefs::BEL_FATE);
+                let name = format!("{} faith", self.names[pp]);
+                let home = self.home_of(pp).unwrap_or(0);
+                let r = beliefs::Religion::found(self.seed, pp, kind, name, total / 2, year);
+                self.religions[pp] = Some(r);
+                self.events
+                    .record(year, home as i64, events::EV_RELIGION, total, -1);
+                formed_this_year[pp] = true;
+            }
+            if let Some(r) = self.religions[pp].as_mut() {
+                if formed_this_year[pp] {
+                    r.faith = (r.faith + total / 4).min(1000);
+                } else {
+                    r.faith -= beliefs::FAITH_FADE;
+                }
+                if r.faith <= 0 {
+                    self.religions[pp] = None; // silence ends the religion
+                }
+            }
+        }
+        // S6.2: spread along trade routes to neighbours without one.
+        let spreads: Vec<(usize, usize)> = {
+            let mut v: Vec<(usize, usize)> = Vec::new();
+            for pp in 0..n {
+                if self.religions[pp].is_some() {
+                    let home = match self.home_of(pp) {
+                        Some(h) => h,
+                        None => continue,
+                    };
+                    let nbs: Vec<usize> = self.land[home].neighbors.iter().cloned().collect();
+                    for nb in nbs {
+                        for g in self.groups.iter() {
+                            if g.region == nb && g.people_id != pp {
+                                let has = self.religions[g.people_id].is_some();
+                                if !has && !v.contains(&(g.people_id, pp)) {
+                                    v.push((g.people_id, pp));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v
+        };
+        for &(target, source) in &spreads {
+            if let Some(r) = self.religions[source].clone() {
+                let name = format!("{} faith", self.names[target]);
+                let mut nr = r;
+                nr.name = name;
+                nr.faith = beliefs::FAITH_SEED;
+                nr.founded_year = year;
+                self.religions[target] = Some(nr);
+                let home = self.home_of(target).unwrap_or(0);
+                self.events.record(
+                    year,
+                    home as i64,
+                    events::EV_RELIGION,
+                    beliefs::FAITH_SEED,
+                    source as i64,
+                );
+            }
+        }
+        // S6.2: the rules take effect.
+        let week = (self.tick % 52) as i64;
+        for pp in 0..n {
+            if let Some(r) = self.religions[pp].clone() {
+                // The feast: a shared meal in the feast week. What
+                // the ritual brings is counted, so the ledger holds.
+                if week == r.feast {
+                    let mut brought = 0i64;
+                    for g in self.groups.iter_mut() {
+                        if g.people_id == pp {
+                            let add = (g.band.adults / 2).min(500);
+                            g.band.store += add;
+                            brought += add;
+                        }
+                    }
+                    self.ledger.gathered += brought;
+                }
+                // The holy place: sharing grows there; the tabooed
+                // work there weighs on the groups that do it.
+                let holy = r.holy_place;
+                let taboo = r.taboo;
+                for gi in 0..self.groups.len() {
+                    let g = &mut self.groups[gi];
+                    if g.people_id != pp || g.region != holy {
+                        continue;
+                    }
+                    if g.work.code() == taboo - 1 {
+                        g.feelings.fear += 10; // the rule weighs
+                    } else {
+                        self.dials[pp].share_food.push(5);
+                    }
+                }
+            }
+        }
+    }
+
+    /// S6.3: once a year, fading memories pass into legend, legends
+    /// fade, the strongest legend moves dials, and a strong legend
+    /// can start a war.
+    fn myths_beat(&mut self) {
+        let year = self.year() as i64;
+        let n = self.dials.len();
+        for m in self.myths.iter_mut() {
+            m.fade_year();
+        }
+        // Fading memories pass into legend.
+        let mut new_myths: Vec<(usize, myths::Myth)> = Vec::new();
+        for pp in 0..n {
+            let home = match self.home_of(pp) {
+                Some(h) => h,
+                None => continue,
+            };
+            let neighbors: Vec<usize> = self.land[home].neighbors.iter().cloned().collect();
+            // The villain the people's war memories name; when the
+            // memories are gone, the log's recent wars name one.
+            let mut villain = -1i64;
+            let mut mems: Vec<(i64, i64, i64)> = Vec::new();
+            for g in self.groups.iter() {
+                if g.people_id != pp {
+                    continue;
+                }
+                for m in g.memories.items.iter() {
+                    if m.strength <= myths::MEMORY_PASS_LIMIT
+                        && matches!(m.kind, MEM_WAR | MEM_PLAGUE | MEM_STARVATION | MEM_DEATHS)
+                    {
+                        mems.push((m.kind, m.year, m.strength));
+                        if m.kind == MEM_WAR && m.who > 0 && m.who - 1 != pp as i64 {
+                            villain = m.who - 1;
+                        }
+                    }
+                }
+            }
+            if villain < 0 {
+                for e in self.events.events.iter().rev() {
+                    if e.kind == events::EV_WAR
+                        && e.cause >= 0
+                        && (e.cause as usize) != pp
+                        && year - e.year <= 100
+                    {
+                        villain = e.cause;
+                        break;
+                    }
+                }
+            }
+            for (kind, oyear, ostrength) in mems {
+                // Not every fading memory passes; a quarter do.
+                if draw(self.seed, 66, pp as u64, (oyear ^ kind) as u64) % 4 != 0 {
+                    continue;
+                }
+                // One legend per kind each 100 years; older ones
+                // give room to new tellings.
+                let already = self.myths[pp]
+                    .items
+                    .iter()
+                    .any(|m| m.kind == kind && m.recorded_year >= year - 100);
+                if already {
+                    continue;
+                }
+                let m = myths::mutate(
+                    self.seed, pp, kind, oyear, ostrength, home, &neighbors, villain, year,
+                );
+                new_myths.push((pp, m));
+            }
+        }
+        for (pp, m) in new_myths {
+            self.myths[pp].remember(m);
+            self.events.record(
+                m.recorded_year,
+                m.place as i64,
+                events::EV_MYTH,
+                m.magnitude,
+                m.villain,
+            );
+        }
+        // Legends move dials.
+        for pp in 0..n {
+            if let Some(m) = self.myths[pp].strongest().copied() {
+                if m.strength >= 200 {
+                    let push = (m.magnitude / 200).clamp(1, 5);
+                    self.dials[pp].courage.push(push);
+                    self.dials[pp].protest.push(push);
+                }
+            }
+        }
+        // A strong legend can start a war.
+        if self.legend_war.is_none() {
+            for pp in 0..n {
+                if let Some(m) = self.myths[pp].strongest().copied() {
+                    let adults: i64 = self
+                        .groups
+                        .iter()
+                        .filter(|g| g.people_id == pp)
+                        .map(|g| g.band.adults)
+                        .sum();
+                    if m.villain >= 0
+                        && m.villain as usize != pp
+                        && m.strength >= myths::WAR_STRENGTH
+                        && m.magnitude >= myths::WAR_MAGNITUDE
+                        && adults >= myths::WAR_ADULTS
+                    {
+                        self.legend_war = Some((pp, m.villain as usize));
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -1704,7 +2169,8 @@ impl World {
                 self.country_of[region] = (self.countries.len() - 1) as i64;
             }
         }
-        self.events.record(year, region as i64, EV_CONQUEST, attacker as i64, -1);
+        self.events
+            .record(year, region as i64, EV_CONQUEST, attacker as i64, -1);
     }
 
     /// S3.8: countries. Control falls with travel time from the
@@ -1748,7 +2214,8 @@ impl World {
         }
         for &(ci, region) in &breakaways {
             self.country_of[region] = -1;
-            self.events.record(year, region as i64, EV_BREAKAWAY, ci as i64, -1);
+            self.events
+                .record(year, region as i64, EV_BREAKAWAY, ci as i64, -1);
         }
         // 2. Union: neighbouring countries merge under the bigger.
         let mut merged: Vec<bool> = vec![false; self.countries.len()];
@@ -1807,20 +2274,12 @@ impl World {
         // 3. Dissolve the countries that lost every region, and
         // renumber what stands.
         let alive: Vec<bool> = (0..self.countries.len())
-            .map(|ci| {
-                !merged[ci]
-                    && (0..REGIONS).any(|r| self.country_of[r] == ci as i64)
-            })
+            .map(|ci| !merged[ci] && (0..REGIONS).any(|r| self.country_of[r] == ci as i64))
             .collect();
         for ci in 0..self.countries.len() {
             if !alive[ci] && !merged[ci] {
-                self.events.record(
-                    year,
-                    self.countries[ci].capital as i64,
-                    EV_BREAKAWAY,
-                    0,
-                    -1,
-                );
+                self.events
+                    .record(year, self.countries[ci].capital as i64, EV_BREAKAWAY, 0, -1);
             }
         }
         let mut new_ids: Vec<i64> = vec![-1; self.countries.len()];
@@ -1967,15 +2426,7 @@ impl World {
                     if g.region != other || self.plague_resistant[g.people_id] {
                         continue;
                     }
-                    if draw(
-                        self.seed,
-                        61,
-                        self.tick,
-                        (other * REGIONS + gi) as u64,
-                    )
-                    % 2
-                        == 0
-                    {
+                    if draw(self.seed, 61, self.tick, (other * REGIONS + gi) as u64) % 2 == 0 {
                         g.band.infected = true;
                     }
                 }
@@ -2139,9 +2590,7 @@ impl World {
         for i in 0..REGIONS {
             cap_eff[i] = self.capacity_eff(i).max(1);
         }
-        let crowd_of = |r: usize| -> i64 {
-            (region_people[r] + 25) * 1000 / cap_eff[r]
-        };
+        let crowd_of = |r: usize| -> i64 { (region_people[r] + 25) * 1000 / cap_eff[r] };
         // Groups are sorted by (region, people_id, work), so the groups of a
         // region and work form one contiguous bucket. first_of[k] is the first
         // group of bucket k = region * 3 + work code. people_id is 0 for this
@@ -2205,7 +2654,9 @@ impl World {
             }
             // e. not lonely groups only move sometimes. Farmers under
             // pressure move every pass; their need is real.
-            if !lonely && !wants_move && !is_farmer
+            if !lonely
+                && !wants_move
+                && !is_farmer
                 && draw(self.seed, 20, self.tick, i as u64) % 4 != 0
             {
                 continue;
@@ -2337,7 +2788,8 @@ impl World {
             }
             let d = &self.dials[g.people_id];
             let f = &g.feelings;
-            let crowded = region_people[g.region] * 1000 / self.land[g.region].capacity.max(1) > 700;
+            let crowded =
+                region_people[g.region] * 1000 / self.land[g.region].capacity.max(1) > 700;
             let choice = if f.anger >= 600 && d.protest.value >= 500 {
                 Choice::new(Action::Protest, REASON_ANGER, f.anger)
             } else if d.move_early.value >= 700 && (f.hunger >= 500 || crowded) {
@@ -2375,7 +2827,9 @@ impl World {
             );
             self.groups[gi].choice = choice;
             if let Some((kind, strength)) = remember {
-                self.groups[gi].memories.remember(Memory::new(kind, year, strength));
+                self.groups[gi]
+                    .memories
+                    .remember(Memory::new(kind, year, strength));
                 // An event for the episode start, with the same kind
                 // mapping: protest and move episodes only.
                 let ev = match kind {
@@ -2384,8 +2838,7 @@ impl World {
                     _ => -1,
                 };
                 if ev >= 0 {
-                    self.events
-                        .record(year, snap.3 as i64, ev, snap.4, -1);
+                    self.events.record(year, snap.3 as i64, ev, snap.4, -1);
                 }
             }
             if choice.action != prev && choice.action != Action::Work {
@@ -2580,7 +3033,8 @@ impl World {
                 if count > 0 && l.refused * 2 > count {
                     let region = l.region;
                     self.leaders[pi] = None;
-                    self.events.record(year, region as i64, EV_LEADER_FALL, 1, -1);
+                    self.events
+                        .record(year, region as i64, EV_LEADER_FALL, 1, -1);
                     continue;
                 }
             }
@@ -2589,9 +3043,15 @@ impl World {
                 if let Some(gi) = best_gi {
                     if self.groups[gi].feelings.loyalty > SUPPORT_RISE {
                         let region = self.groups[gi].region;
-                        self.leaders[pi] =
-                            Some(Leader::new(self.seed, self.tick, pi, region, &self.dials[pi]));
-                        self.events.record(year, region as i64, EV_LEADER_RISE, 1, -1);
+                        self.leaders[pi] = Some(Leader::new(
+                            self.seed,
+                            self.tick,
+                            pi,
+                            region,
+                            &self.dials[pi],
+                        ));
+                        self.events
+                            .record(year, region as i64, EV_LEADER_RISE, 1, -1);
                     }
                 }
             }
@@ -2823,6 +3283,52 @@ impl World {
                 h = draw(h, a.kind as u64, ai as u64, 59);
                 h = draw(h, (a.region + 1) as u64, ai as u64, 60);
                 h = draw(h, (a.people + 1) as u64, ai as u64, 61);
+            }
+        }
+        // S6: beliefs, religions and legends are part of the history.
+        for (t, bank) in self.beliefs.iter().enumerate() {
+            h = draw(h, bank.items.len() as u64, t as u64, 62);
+            for (bi, b) in bank.items.iter().enumerate() {
+                let base = t as u64 * 16 + bi as u64;
+                h = draw(h, b.kind as u64, base, 63);
+                h = draw(h, (b.actor + 2) as u64, base, 64);
+                h = draw(h, b.want as u64, base, 65);
+                h = draw(h, b.year as u64, base, 66);
+                h = draw(h, b.strength as u64, base, 67);
+            }
+        }
+        for (t, r) in self.religions.iter().enumerate() {
+            match r {
+                None => h = draw(h, 0, t as u64, 68),
+                Some(r) => {
+                    h = draw(h, 1, t as u64, 68);
+                    h = draw(h, r.belief as u64, t as u64, 69);
+                    h = draw(h, r.faith as u64, t as u64, 70);
+                    h = draw(h, r.taboo as u64, t as u64, 71);
+                    h = draw(h, r.feast as u64, t as u64, 72);
+                    h = draw(h, r.holy_place as u64, t as u64, 73);
+                    h = draw(h, r.founded_year as u64, t as u64, 74);
+                }
+            }
+        }
+        for (t, bank) in self.myths.iter().enumerate() {
+            h = draw(h, bank.items.len() as u64, t as u64, 75);
+            for (mi, m) in bank.items.iter().enumerate() {
+                let base = t as u64 * 16 + mi as u64;
+                h = draw(h, m.kind as u64, base, 76);
+                h = draw(h, m.origin_year as u64, base, 77);
+                h = draw(h, m.recorded_year as u64, base, 78);
+                h = draw(h, m.magnitude as u64, base, 79);
+                h = draw(h, (m.villain + 2) as u64, base, 80);
+                h = draw(h, m.place as u64, base, 81);
+                h = draw(h, m.strength as u64, base, 82);
+            }
+        }
+        match self.legend_war {
+            None => h = draw(h, u64::MAX, 0, 83),
+            Some((a, v)) => {
+                h = draw(h, a as u64, 0, 83);
+                h = draw(h, v as u64, 1, 83);
             }
         }
         h

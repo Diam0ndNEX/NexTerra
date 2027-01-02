@@ -84,8 +84,7 @@ pub fn table() -> Vec<Discovery> {
         let prereqs: Vec<usize> = if f[2].is_empty() {
             Vec::new()
         } else {
-            f[2]
-                .split(',')
+            f[2].split(',')
                 .map(|p| p.parse().expect("prerequisite id"))
                 .collect()
         };
@@ -116,7 +115,11 @@ pub fn table() -> Vec<Discovery> {
             min_people,
         });
     }
-    assert_eq!(out.len(), N, "the discovery file must hold exactly {N} lines");
+    assert_eq!(
+        out.len(),
+        N,
+        "the discovery file must hold exactly {N} lines"
+    );
     out
 }
 

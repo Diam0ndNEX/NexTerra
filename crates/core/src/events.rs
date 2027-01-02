@@ -32,6 +32,10 @@ pub const EV_GOD_PLAGUE: i64 = 21;
 pub const EV_GOD_GENIUS: i64 = 22;
 pub const EV_GOD_PROPHET: i64 = 23;
 pub const EV_GOD_SIGN: i64 = 24;
+// S6: religions, myths and legend wars.
+pub const EV_RELIGION: i64 = 25;
+pub const EV_MYTH: i64 = 26;
+pub const EV_LEGEND_WAR: i64 = 27;
 
 /// S5.6: a kind important enough to jump to.
 pub fn important(kind: i64) -> bool {
@@ -55,6 +59,8 @@ pub fn important(kind: i64) -> bool {
             | EV_GOD_GENIUS
             | EV_GOD_PROPHET
             | EV_GOD_SIGN
+            | EV_RELIGION
+            | EV_LEGEND_WAR
     )
 }
 
@@ -88,7 +94,10 @@ pub struct EventLog {
 
 impl EventLog {
     pub fn new() -> EventLog {
-        EventLog { events: Vec::new(), next_id: 0 }
+        EventLog {
+            events: Vec::new(),
+            next_id: 0,
+        }
     }
 
     /// Record an event and return its id. The caller passes the cause
@@ -96,7 +105,14 @@ impl EventLog {
     pub fn record(&mut self, year: i64, place: i64, kind: i64, size: i64, cause: i64) -> i64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.events.push(Event { id, year, place, kind, size, cause });
+        self.events.push(Event {
+            id,
+            year,
+            place,
+            kind,
+            size,
+            cause,
+        });
         id
     }
 
@@ -129,10 +145,7 @@ impl EventLog {
         let mut kept: Vec<Event> = Vec::with_capacity(self.events.len());
         let mut cand: Vec<Event> = Vec::new();
         for e in self.events.iter() {
-            if e.year <= cutoff
-                && e.size < SMALL_EVENT
-                && !cited.binary_search(&e.id).is_ok()
-            {
+            if e.year <= cutoff && e.size < SMALL_EVENT && !cited.binary_search(&e.id).is_ok() {
                 cand.push(e.clone());
             } else {
                 kept.push(e.clone());
@@ -144,10 +157,7 @@ impl EventLog {
         // One total per (year, kind), summed.
         let mut totals: Vec<(i64, i64, i64)> = Vec::new(); // (year, kind, size)
         for e in cand.iter() {
-            match totals
-                .iter_mut()
-                .find(|t| t.0 == e.year && t.1 == e.kind)
-            {
+            match totals.iter_mut().find(|t| t.0 == e.year && t.1 == e.kind) {
                 Some(t) => t.2 += e.size,
                 None => totals.push((e.year, e.kind, e.size)),
             }
@@ -161,8 +171,8 @@ impl EventLog {
         for e in kept.iter() {
             // Totals of earlier or equal years go before this event's
             // year; equal years sort totals before real events by place.
-            while ti < totals.len() && (totals[ti].0 < e.year
-                || (totals[ti].0 == e.year && PLACE_TOTAL < e.place))
+            while ti < totals.len()
+                && (totals[ti].0 < e.year || (totals[ti].0 == e.year && PLACE_TOTAL < e.place))
             {
                 out.push(Event {
                     id: self.next_id,

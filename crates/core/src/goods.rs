@@ -42,8 +42,5 @@ pub fn deposit_of(kind: Kind, coastal: bool) -> [i64; N] {
 
 /// One goods line for the save file: six numbers, food first.
 pub fn line(v: &[i64; N]) -> String {
-    format!(
-        "{} {} {} {} {} {}\n",
-        v[0], v[1], v[2], v[3], v[4], v[5]
-    )
+    format!("{} {} {} {} {} {}\n", v[0], v[1], v[2], v[3], v[4], v[5])
 }

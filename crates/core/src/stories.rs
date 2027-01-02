@@ -6,8 +6,8 @@
 //! when the story starts (S5.4).
 
 use crate::events::{
-    Event, EV_BREAKAWAY, EV_CONQUEST, EV_DEATH_SPIKE, EV_FAMINE, EV_GROUP_DEATH, EV_PLAGUE,
-    EV_PEOPLE_JOIN, EV_PEOPLE_SPLIT, EV_REPORT, EV_UNION, EV_WAR,
+    Event, EV_BREAKAWAY, EV_CONQUEST, EV_DEATH_SPIKE, EV_FAMINE, EV_GROUP_DEATH, EV_PEOPLE_JOIN,
+    EV_PEOPLE_SPLIT, EV_PLAGUE, EV_REPORT, EV_UNION, EV_WAR,
 };
 use crate::world::World;
 
@@ -152,8 +152,7 @@ pub fn find_stories(w: &World) -> Vec<Story> {
                 continue;
             }
             let hard = hardship(w, u.place, u.year);
-            let score =
-                blood_cost(w, u.place, u.year) + hard * 200 + (20_000 / n_union).min(3_000);
+            let score = blood_cost(w, u.place, u.year) + hard * 200 + (20_000 / n_union).min(3_000);
             out.push(Story {
                 kind: STORY_RISE_FALL,
                 year: u.year,
@@ -278,7 +277,9 @@ pub fn find_stories(w: &World) -> Vec<Story> {
                 place: war.place,
                 people: people_at(w, war.place),
                 size: c.size,
-                score: blood_cost(w, war.place, war.year) + hard * 200 + (20_000 / n_conq).min(3_000),
+                score: blood_cost(w, war.place, war.year)
+                    + hard * 200
+                    + (20_000 / n_conq).min(3_000),
                 sentences: [
                     format!(
                         "In year {}, war came to region {} and took {} people before it stalled.",
@@ -340,10 +341,7 @@ pub fn find_stories(w: &World) -> Vec<Story> {
         if e.size < 300 || e.place < 0 {
             continue;
         }
-        let empty = w
-            .groups
-            .iter()
-            .all(|g| g.region as i64 != e.place);
+        let empty = w.groups.iter().all(|g| g.region as i64 != e.place);
         if !empty {
             continue;
         }
@@ -394,7 +392,9 @@ pub fn find_stories(w: &World) -> Vec<Story> {
                 place: j.place,
                 people: people_at(w, j.place),
                 size: j.size,
-                score: blood_cost(w, j.place, j.year) + hard * 100 + ((20_000 / n_join) + (20_000 / n_split)).min(3_000),
+                score: blood_cost(w, j.place, j.year)
+                    + hard * 100
+                    + ((20_000 / n_join) + (20_000 / n_split)).min(3_000),
                 sentences: [
                     format!(
                         "In year {}, peoples met at region {} and joined as one.",
@@ -420,9 +420,7 @@ pub fn find_stories(w: &World) -> Vec<Story> {
     });
     let mut kept: Vec<Story> = Vec::new();
     for s in out {
-        let dup = kept
-            .iter()
-            .any(|k| k.kind == s.kind && k.place == s.place);
+        let dup = kept.iter().any(|k| k.kind == s.kind && k.place == s.place);
         if !dup {
             kept.push(s);
         }
@@ -435,7 +433,5 @@ fn neighbour(w: &World, a: i64, b: i64) -> bool {
     if a < 0 || b < 0 {
         return false;
     }
-    w.land[a as usize]
-        .neighbors
-        .contains(&(b as usize))
+    w.land[a as usize].neighbors.contains(&(b as usize))
 }

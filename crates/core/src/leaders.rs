@@ -34,9 +34,8 @@ pub const REFUSE: i64 = -1;
 /// The name pool. Leaders are saved by index, never by string, so the
 /// save format stays plain numbers.
 pub const NAMES: [&str; 32] = [
-    "Aka", "Bela", "Cora", "Dema", "Eko", "Fara", "Golo", "Hana",
-    "Ilo", "Juna", "Kara", "Lema", "Miro", "Nala", "Oko", "Pera",
-    "Rusa", "Sela", "Tamo", "Uma", "Vero", "Wena", "Xalo", "Zela",
+    "Aka", "Bela", "Cora", "Dema", "Eko", "Fara", "Golo", "Hana", "Ilo", "Juna", "Kara", "Lema",
+    "Miro", "Nala", "Oko", "Pera", "Rusa", "Sela", "Tamo", "Uma", "Vero", "Wena", "Xalo", "Zela",
     "Bora", "Dela", "Gera", "Kira", "Mara", "Nera", "Sara", "Tera",
 ];
 

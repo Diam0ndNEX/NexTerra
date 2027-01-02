@@ -7,6 +7,7 @@ use std::process::exit;
 
 use nexterra_core::events;
 use nexterra_core::god::{kind_from_name, GodAction, GOD_N};
+use nexterra_core::history;
 use nexterra_core::land::REGIONS;
 use nexterra_core::rng::draw;
 use nexterra_core::save::{load, save};
@@ -22,7 +23,10 @@ fn usage() -> &'static str {
        nexterra god --seed N --years N --god WEEK:KIND[:REGION[:PEOPLE]] ...
        nexterra split --seed N --years N [--at YEAR] [--god WEEK:KIND[:REGION[:PEOPLE]] ...] [--pairs N]
        nexterra stories --seed N --years N
-       nexterra jump --seed N --years N"
+       nexterra jump --seed N --years N
+       nexterra beliefs --seed N --years N [--people P]
+       nexterra myths --seed N --years N [--people P]
+       nexterra history --seed N --years N [--country C]"
 }
 
 fn fail(msg: &str) -> ! {
@@ -43,6 +47,8 @@ struct Args {
     gods: Vec<GodAction>,
     pairs: u64,
     at: u64,
+    people: Option<u64>,
+    country: Option<u64>,
 }
 
 fn parse_number(flag: &str, s: &str) -> u64 {
@@ -63,7 +69,10 @@ fn parse(args: &[String]) -> Args {
                 || c == "god"
                 || c == "split"
                 || c == "stories"
-                || c == "jump" =>
+                || c == "jump"
+                || c == "beliefs"
+                || c == "myths"
+                || c == "history" =>
         {
             c.clone()
         }
@@ -79,6 +88,8 @@ fn parse(args: &[String]) -> Args {
     let mut gods: Vec<GodAction> = Vec::new();
     let mut pairs = 0u64;
     let mut at = 0u64;
+    let mut people: Option<u64> = None;
+    let mut country: Option<u64> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -161,6 +172,26 @@ fn parse(args: &[String]) -> Args {
                     people,
                 });
             }
+            "--people" => {
+                if command != "beliefs" && command != "myths" {
+                    fail("only beliefs and myths take --people");
+                }
+                i += 1;
+                people = Some(parse_number(
+                    "--people",
+                    args.get(i).map(|s| s.as_str()).unwrap_or(""),
+                ));
+            }
+            "--country" => {
+                if command != "history" {
+                    fail("only history takes --country");
+                }
+                i += 1;
+                country = Some(parse_number(
+                    "--country",
+                    args.get(i).map(|s| s.as_str()).unwrap_or(""),
+                ));
+            }
             "--pairs" => {
                 if command != "split" {
                     fail("only split takes --pairs");
@@ -215,6 +246,8 @@ fn parse(args: &[String]) -> Args {
         gods,
         pairs,
         at,
+        people,
+        country,
     }
 }
 
@@ -241,6 +274,179 @@ fn do_god(a: &Args) {
 }
 
 /// S5.3: the story finder over a finished world.
+fn kind_name(kind: i64) -> &'static str {
+    match kind {
+        1 => "group death",
+        2 => "migration",
+        3 => "merge",
+        4 => "protest",
+        5 => "move",
+        6 => "famine",
+        7 => "death spike",
+        8 => "leader rise",
+        9 => "leader fall",
+        10 => "discovery",
+        11 => "people split",
+        12 => "people join",
+        13 => "war",
+        14 => "conquest",
+        15 => "union",
+        16 => "breakaway",
+        17 => "report",
+        18 => "plague",
+        19 => "rain from the sky",
+        20 => "drought from the sky",
+        21 => "plague from the sky",
+        22 => "genius from the sky",
+        23 => "prophet from the sky",
+        24 => "sign from the sky",
+        25 => "religion",
+        26 => "myth",
+        27 => "legend war",
+        _ => "event",
+    }
+}
+
+fn do_beliefs(a: &Args) {
+    let mut w = World::new(a.seed);
+    for _ in 0..a.years {
+        for _ in 0..52 {
+            w.step();
+        }
+    }
+    let only = a.people.map(|p| p as usize);
+    // Events two or more peoples explain: the log shows why.
+    let mut shared: Vec<i64> = Vec::new();
+    for bank in w.beliefs.iter() {
+        for it in &bank.items {
+            if it.event_id < 0 || shared.contains(&it.event_id) {
+                continue;
+            }
+            let mut n = 0;
+            for b2 in w.beliefs.iter() {
+                if b2.items.iter().any(|x| x.event_id == it.event_id) {
+                    n += 1;
+                }
+            }
+            if n >= 2 {
+                shared.push(it.event_id);
+            }
+        }
+    }
+    for eid in shared {
+        if let Some(e) = w.events.events.iter().find(|e| e.id == eid) {
+            println!(
+                "event {} ({}): year {}, place {}, size {}",
+                e.id,
+                kind_name(e.kind),
+                e.year,
+                e.place,
+                e.size
+            );
+            for (t, bank) in w.beliefs.iter().enumerate() {
+                if let Some(p) = only {
+                    if p != t {
+                        continue;
+                    }
+                }
+                if let Some(b) = bank.items.iter().find(|x| x.event_id == eid) {
+                    let d = &w.dials[t];
+                    println!("  {}", b.sentence(&w.names, &w.names[t]));
+                    println!(
+                        "    because: obey {}, trust leader {}, courage {}, trust strangers {}, death memory {}",
+                        d.obey.value,
+                        d.trust_leader.value,
+                        d.courage.value,
+                        d.trust_strangers.value,
+                        w.death_memory(t)
+                    );
+                }
+            }
+        }
+    }
+    // Each people's beliefs and religion.
+    for (t, bank) in w.beliefs.iter().enumerate() {
+        if let Some(p) = only {
+            if p != t {
+                continue;
+            }
+        }
+        if !bank.items.is_empty() {
+            println!("people {} believes:", w.names[t]);
+            for b in &bank.items {
+                println!("  {}", b.sentence(&w.names, &w.names[t]));
+            }
+        }
+        if let Some(r) = &w.religions[t] {
+            println!("people {} follows: {}", w.names[t], r.rules_line());
+        }
+    }
+}
+
+fn do_myths(a: &Args) {
+    let mut w = World::new(a.seed);
+    for _ in 0..a.years {
+        for _ in 0..52 {
+            w.step();
+        }
+    }
+    let only = a.people.map(|p| p as usize);
+    for (t, bank) in w.myths.iter().enumerate() {
+        if let Some(p) = only {
+            if p != t {
+                continue;
+            }
+        }
+        if bank.items.is_empty() {
+            continue;
+        }
+        println!("people {} tells {} legends:", w.names[t], bank.items.len());
+        for m in &bank.items {
+            println!(
+                "  {} (strength {}, magnitude {})",
+                m.sentence(&w.names, &w.names[t]),
+                m.strength,
+                m.magnitude
+            );
+        }
+    }
+}
+
+fn do_history(a: &Args) {
+    let mut w = World::new(a.seed);
+    for _ in 0..a.years {
+        for _ in 0..52 {
+            w.step();
+        }
+    }
+    let country = match a.country {
+        Some(c) => c as usize,
+        None => {
+            // The country holding the most regions.
+            let mut best = 0usize;
+            let mut best_n = 0i64;
+            for ci in 0..w.countries.len() {
+                let n = w.country_of.iter().filter(|&&x| x == ci as i64).count() as i64;
+                if n > best_n {
+                    best_n = n;
+                    best = ci;
+                }
+            }
+            best
+        }
+    };
+    if country >= w.countries.len() {
+        fail(&format!(
+            "country {} does not exist (0..{})",
+            country,
+            w.countries.len().saturating_sub(1)
+        ));
+    }
+    let mut out = String::new();
+    history::print_book(&w, country, &mut out);
+    print!("{}", out);
+}
+
 fn do_stories(a: &Args) {
     let mut w = World::new(a.seed);
     for _ in 0..a.years {
@@ -543,6 +749,18 @@ fn main() {
     }
     if a.command == "split" {
         do_split(&a);
+        return;
+    }
+    if a.command == "beliefs" {
+        do_beliefs(&a);
+        return;
+    }
+    if a.command == "myths" {
+        do_myths(&a);
+        return;
+    }
+    if a.command == "history" {
+        do_history(&a);
         return;
     }
     if a.command == "serve" {

@@ -40,7 +40,11 @@ impl Band {
         let need = self.need() * num / den;
         let eaten = need.min(self.store);
         self.store -= eaten;
-        let short = if need == 0 { 0 } else { (need - eaten) * 1000 / need };
+        let short = if need == 0 {
+            0
+        } else {
+            (need - eaten) * 1000 / need
+        };
         self.hunger = (self.hunger * 3 + short) / 4;
         eaten
     }
@@ -61,6 +65,9 @@ impl Band {
         self.children += births - up;
         self.adults += up - aged;
         self.old += aged;
-        Change { births, deaths: dead_children + dead_adults + dead_old }
+        Change {
+            births,
+            deaths: dead_children + dead_adults + dead_old,
+        }
     }
 }

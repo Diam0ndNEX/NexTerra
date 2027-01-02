@@ -10,12 +10,8 @@ const NAME_STREAM: u64 = 900;
 const STARTS: [&str; 12] = [
     "ka", "to", "mi", "ru", "sha", "de", "vi", "lo", "ta", "zu", "ne", "ga",
 ];
-const MIDS: [&str; 10] = [
-    "ra", "ni", "su", "ko", "da", "le", "ba", "ri", "mo", "se",
-];
-const ENDS: [&str; 10] = [
-    "na", "th", "el", "or", "as", "im", "ur", "en", "al", "os",
-];
+const MIDS: [&str; 10] = ["ra", "ni", "su", "ko", "da", "le", "ba", "ri", "mo", "se"];
+const ENDS: [&str; 10] = ["na", "th", "el", "or", "as", "im", "ur", "en", "al", "os"];
 
 /// The name of the people with the given index in a world of the seed.
 pub fn tribe_name(seed: u64, index: usize) -> String {

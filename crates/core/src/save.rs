@@ -7,21 +7,23 @@ use std::io;
 use std::path::Path;
 
 use crate::actions::{Action, Choice};
+use crate::beliefs;
 use crate::dials::Dials;
 use crate::events::{Event, EventLog, EV_REPORT, EV_UNION, EV_WAR};
-use crate::god;
 use crate::feelings::Feelings;
+use crate::god;
+use crate::goods;
 use crate::group::{Group, Work};
+use crate::knowledge;
 use crate::land::REGIONS;
 use crate::leaders::{Leader, NAMES};
 use crate::learning::{Episode, Learning, LearningMove, PendingCheck, MAX_PENDING};
 use crate::memory::{Memories, Memory, MAX_MEMORIES};
-use crate::goods;
-use crate::knowledge;
+use crate::myths;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 16";
+pub const HEADER: &str = "nexterra 17";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -251,6 +253,50 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             a.week, a.kind, a.region, a.people
         ));
     }
+    // S6: beliefs, religions and legends.
+    let n_beliefs: usize = w.beliefs.iter().map(|b| b.items.len()).sum();
+    out.push_str(&format!("beliefs {}\n", n_beliefs));
+    for (t, bank) in w.beliefs.iter().enumerate() {
+        for b in &bank.items {
+            out.push_str(&format!(
+                "belief {} {} {} {} {} {} {}\n",
+                t, b.kind, b.actor, b.want, b.year, b.strength, b.event_id
+            ));
+        }
+    }
+    let n_rel: usize = w.religions.iter().filter(|r| r.is_some()).count();
+    out.push_str(&format!("religions {}\n", n_rel));
+    for (t, r) in w.religions.iter().enumerate() {
+        if let Some(r) = r {
+            out.push_str(&format!(
+                "religion {} {} {} {} {} {} {}
+",
+                t, r.belief, r.faith, r.taboo, r.feast, r.holy_place, r.founded_year
+            ));
+        }
+    }
+    let n_myths: usize = w.myths.iter().map(|b| b.items.len()).sum();
+    out.push_str(&format!("myths {}\n", n_myths));
+    for (t, bank) in w.myths.iter().enumerate() {
+        for m in &bank.items {
+            out.push_str(&format!(
+                "myth {} {} {} {} {} {} {} {} {}\n",
+                t,
+                m.kind,
+                m.origin_year,
+                m.recorded_year,
+                m.magnitude,
+                m.villain,
+                m.place,
+                m.true_place,
+                m.strength
+            ));
+        }
+    }
+    match w.legend_war {
+        None => out.push_str("legend_war -1 -1\n"),
+        Some((a, v)) => out.push_str(&format!("legend_war {} {}\n", a, v)),
+    }
     out.push_str(&format!("{}\n", w.events.next_id));
     for e in &w.events.events {
         out.push_str(&format!(
@@ -298,7 +344,9 @@ pub fn load(path: &Path) -> io::Result<World> {
     for g in 0..goods::N {
         w.ledger.good_consumed[g] = parse_i64(gcons[g])?;
     }
-    let n_groups = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
+    let n_groups = cols(lines.next(), 1)?[0]
+        .parse::<usize>()
+        .map_err(|_| invalid())?;
     let mut groups = Vec::with_capacity(n_groups);
     for _ in 0..n_groups {
         let c = cols(lines.next(), 26)?;
@@ -363,7 +411,10 @@ pub fn load(path: &Path) -> io::Result<World> {
             recent_deaths: parse_i64(c[13])?,
             choice: Choice::new(action, reason, reason_value),
             memories: Memories::new(),
-            learning: Learning { episode, pending: Vec::new() },
+            learning: Learning {
+                episode,
+                pending: Vec::new(),
+            },
             apart_years,
             blend_years,
         });
@@ -409,7 +460,9 @@ pub fn load(path: &Path) -> io::Result<World> {
     }
     w.wear = wear;
     w.cleared = cleared;
-    let n_peoples = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
+    let n_peoples = cols(lines.next(), 1)?[0]
+        .parse::<usize>()
+        .map_err(|_| invalid())?;
     if n_peoples == 0 {
         return Err(invalid());
     }
@@ -687,7 +740,10 @@ pub fn load(path: &Path) -> io::Result<World> {
         if capital >= REGIONS || leader_people >= n_peoples {
             return Err(invalid());
         }
-        countries.push(crate::world::Country { capital, leader_people });
+        countries.push(crate::world::Country {
+            capital,
+            leader_people,
+        });
     }
     let coff_n = parse_i64(cols(lines.next(), 1)?[0])?;
     if coff_n != REGIONS as i64 {
@@ -741,18 +797,163 @@ pub fn load(path: &Path) -> io::Result<World> {
         let kind = c[2].parse::<i64>().map_err(|_| invalid())?;
         let region = c[3].parse::<i64>().map_err(|_| invalid())?;
         let people = c[4].parse::<i64>().map_err(|_| invalid())?;
-        if kind < 1
-            || kind > god::GOD_N
-            || region < -1
-            || region >= REGIONS as i64
-            || people < -1
-        {
+        if kind < 1 || kind > god::GOD_N || region < -1 || region >= REGIONS as i64 || people < -1 {
             return Err(invalid());
         }
-        god_actions.push(god::GodAction { week, kind, region, people });
+        god_actions.push(god::GodAction {
+            week,
+            kind,
+            region,
+            people,
+        });
     }
     w.god_actions = god_actions;
     w.god_done = god_done;
+    // S6: beliefs, religions and legends.
+    let n_p = w.names.len();
+    let bc = cols(lines.next(), 2)?;
+    if bc[0] != "beliefs" {
+        return Err(invalid());
+    }
+    let n_bel = bc[1].parse::<usize>().map_err(|_| invalid())?;
+    let mut beliefs: Vec<beliefs::BeliefBank> =
+        (0..n_p).map(|_| beliefs::BeliefBank::new()).collect();
+    for _ in 0..n_bel {
+        let c = cols(lines.next(), 8)?;
+        if c[0] != "belief" {
+            return Err(invalid());
+        }
+        let t = c[1].parse::<usize>().map_err(|_| invalid())?;
+        let kind = c[2].parse::<i64>().map_err(|_| invalid())?;
+        let actor = c[3].parse::<i64>().map_err(|_| invalid())?;
+        let want = c[4].parse::<i64>().map_err(|_| invalid())?;
+        let year = c[5].parse::<i64>().map_err(|_| invalid())?;
+        let strength = c[6].parse::<i64>().map_err(|_| invalid())?;
+        let event_id = c[7].parse::<i64>().map_err(|_| invalid())?;
+        if t >= n_p
+            || kind < 1
+            || kind > beliefs::BEL_N
+            || actor < -2
+            || want < 0
+            || want > 3
+            || strength < 1
+            || strength > 1000
+        {
+            return Err(invalid());
+        }
+        beliefs[t].items.push(beliefs::Belief::new(
+            kind, actor, want, event_id, year, strength,
+        ));
+    }
+    for b in beliefs.iter_mut() {
+        b.items.sort_by(|a, c| c.strength.cmp(&a.strength));
+    }
+    w.beliefs = beliefs;
+    let rc = cols(lines.next(), 2)?;
+    if rc[0] != "religions" {
+        return Err(invalid());
+    }
+    let n_rel = rc[1].parse::<usize>().map_err(|_| invalid())?;
+    let mut religions: Vec<Option<beliefs::Religion>> = vec![None; n_p];
+    for _ in 0..n_rel {
+        let c = cols(lines.next(), 8)?;
+        if c[0] != "religion" {
+            return Err(invalid());
+        }
+        let t = c[1].parse::<usize>().map_err(|_| invalid())?;
+        let belief = c[2].parse::<i64>().map_err(|_| invalid())?;
+        let faith = c[3].parse::<i64>().map_err(|_| invalid())?;
+        let taboo = c[4].parse::<i64>().map_err(|_| invalid())?;
+        let feast = c[5].parse::<i64>().map_err(|_| invalid())?;
+        let holy = c[6].parse::<usize>().map_err(|_| invalid())?;
+        let founded = c[7].parse::<i64>().map_err(|_| invalid())?;
+        if t >= n_p
+            || belief < 1
+            || belief > beliefs::BEL_N
+            || faith < 1
+            || faith > 1000
+            || taboo < 1
+            || taboo > 3
+            || feast < 0
+            || feast > 51
+            || holy >= REGIONS
+        {
+            return Err(invalid());
+        }
+        let name = format!("{} faith", w.names[t]);
+        religions[t] = Some(beliefs::Religion {
+            belief,
+            name,
+            faith,
+            taboo,
+            feast,
+            holy_place: holy,
+            founded_year: founded,
+        });
+    }
+    w.religions = religions;
+    let mc = cols(lines.next(), 2)?;
+    if mc[0] != "myths" {
+        return Err(invalid());
+    }
+    let n_my = mc[1].parse::<usize>().map_err(|_| invalid())?;
+    let mut myths: Vec<myths::MythBank> = (0..n_p).map(|_| myths::MythBank::new()).collect();
+    for _ in 0..n_my {
+        let c = cols(lines.next(), 10)?;
+        if c[0] != "myth" {
+            return Err(invalid());
+        }
+        let t = c[1].parse::<usize>().map_err(|_| invalid())?;
+        let kind = c[2].parse::<i64>().map_err(|_| invalid())?;
+        let origin_year = c[3].parse::<i64>().map_err(|_| invalid())?;
+        let recorded_year = c[4].parse::<i64>().map_err(|_| invalid())?;
+        let magnitude = c[5].parse::<i64>().map_err(|_| invalid())?;
+        let villain = c[6].parse::<i64>().map_err(|_| invalid())?;
+        let place = c[7].parse::<usize>().map_err(|_| invalid())?;
+        let true_place = c[8].parse::<usize>().map_err(|_| invalid())?;
+        let strength = c[9].parse::<i64>().map_err(|_| invalid())?;
+        if t >= n_p
+            || kind < 1
+            || kind > 6
+            || magnitude < 1
+            || magnitude > 1000
+            || villain < -1
+            || place >= REGIONS
+            || true_place >= REGIONS
+            || strength < 1
+            || strength > 1000
+        {
+            return Err(invalid());
+        }
+        myths[t].items.push(myths::Myth {
+            kind,
+            origin_year,
+            recorded_year,
+            magnitude,
+            villain,
+            place,
+            true_place,
+            strength,
+        });
+    }
+    for m in myths.iter_mut() {
+        m.items.sort_by(|a, b| b.strength.cmp(&a.strength));
+    }
+    w.myths = myths;
+    let lc = cols(lines.next(), 3)?;
+    if lc[0] != "legend_war" {
+        return Err(invalid());
+    }
+    let la = lc[1].parse::<i64>().map_err(|_| invalid())?;
+    let lv = lc[2].parse::<i64>().map_err(|_| invalid())?;
+    w.legend_war = if la < 0 {
+        None
+    } else {
+        if la as usize >= n_p || lv as usize >= n_p {
+            return Err(invalid());
+        }
+        Some((la as usize, lv as usize))
+    };
     // The event log: the next permanent id, then one line per event.
     let next_id = parse_i64(cols(lines.next(), 1)?[0])?;
     if next_id < 0 {
@@ -780,7 +981,7 @@ pub fn load(path: &Path) -> io::Result<World> {
             || e.place < -1
             || (e.place != -1 && e.place >= REGIONS as i64)
             || e.kind < 1
-            || e.kind > 24
+            || e.kind > 27
             || e.size < 0
             || e.cause < -1
             // A war names its attacker, a report names its governor,

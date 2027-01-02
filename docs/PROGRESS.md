@@ -15,11 +15,11 @@
 
 ## Later stages (rules in `docs/stages/`)
 
-- [ ] Stage 2: Minds (tick the small tasks in `docs/stages/S2.md`)
-- [ ] Stage 3: Many peoples (tick the small tasks in `docs/stages/S3.md`)
-- [ ] Stage 4: The painted atlas (tick the small tasks in `docs/stages/S4.md`)
-- [ ] Stage 5: Your powers (tick the small tasks in `docs/stages/S5.md`)
-- [ ] Stage 6: Beliefs and myths (tick the small tasks in `docs/stages/S6.md`)
+- [x] Stage 2: Minds (tick the small tasks in `docs/stages/S2.md`)
+- [x] Stage 3: Many peoples (tick the small tasks in `docs/stages/S3.md`)
+- [x] Stage 4: The painted atlas (tick the small tasks in `docs/stages/S4.md`)
+- [x] Stage 5: Your powers (tick the small tasks in `docs/stages/S5.md`)
+- [x] Stage 6: Beliefs and myths (tick the small tasks in `docs/stages/S6.md`)
 - [ ] Stage 7: Close up (tick the small tasks in `docs/stages/S7.md`)
 - [ ] Stage 8: Trained brains (tick the small tasks in `docs/stages/S8.md`)
 
@@ -92,3 +92,34 @@ S3.9 (2027-01-01): peoples change - groups apart 40 years from their own people 
 - Tests: s5_god, s5_stories, s5_split (core), t9_stage5 (cli),
   the_stage_five_requests_parse (serve). Stage-1 behaviour unchanged;
   the save format moved to 16 and the fingerprints were re-saved.
+
+## Stage 6 — Beliefs and myths (done)
+
+- S6.1: unusual events (famine, death spike, plague, conquest, leader
+  rise/fall, every god act) become beliefs. Each people explains the
+  event through its own dials and death memories, so two peoples
+  explain one event differently; `nexterra beliefs` shows both
+  explanations and the dials that drove them.
+- S6.2: when a people's beliefs total 1000, a religion forms around
+  the strongest explanation, with rules (tabooed work, feast week,
+  holy place) drawn from the seed. Religions spread along trade
+  routes, split with their people (faith halves), and fade 30 per
+  silent year.
+- S6.3: memories at 250 strength or less pass into legend a quarter
+  of the time per year; the telling grows (magnitude), may name a new
+  villain and may move to a wrong place. Each people keeps its 12
+  strongest legends; the strongest moves courage and protest; a
+  legend with magnitude 400+, strength 100+ and a villain can start a
+  war (EV_LEGEND_WAR 27).
+- S6.4: `nexterra history` writes a country's book: winner telling,
+  loser telling and the truth (the event log) side by side.
+- S6.5: the viewer sees through a people's eyes (powers tab): unknown
+  lands are blank, legend places carry monsters, the people's own
+  country is drawn too big.
+- S6.6: god rain and drought scale with the number of believing
+  peoples (Snapshot.believers shows the count).
+- Save format 17: beliefs, religions, myths and the queued legend war
+  are saved and hashed (domains 62-83). Event kinds run to 27.
+- Done-when met: seed 3 shows KaNi blaming the angry gods and GaKo
+  saying it simply happened for the same conquest, with the dials
+  that drove each printed; the ten-world test finds legend wars.

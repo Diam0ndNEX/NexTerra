@@ -26,13 +26,23 @@ pub struct Dial {
 
 impl Dial {
     pub fn new(value: i64, top: i64) -> Dial {
-        Dial { value, min: 0, max: 1000, top, used: 0 }
+        Dial {
+            value,
+            min: 0,
+            max: 1000,
+            top,
+            used: 0,
+        }
     }
 
     /// Move by `delta`, clamped to the range and to the speed left this
     /// year. Returns the points actually moved, signed.
     pub fn push(&mut self, delta: i64) -> i64 {
-        let room = if self.top > self.used { self.top - self.used } else { 0 };
+        let room = if self.top > self.used {
+            self.top - self.used
+        } else {
+            0
+        };
         let delta = if delta > room {
             room
         } else if delta < -room {

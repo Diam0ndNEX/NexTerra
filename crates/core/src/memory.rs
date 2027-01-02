@@ -35,7 +35,12 @@ pub struct Memory {
 
 impl Memory {
     pub fn new(kind: i64, year: i64, strength: i64) -> Memory {
-        Memory { kind, year, strength, who: 0 }
+        Memory {
+            kind,
+            year,
+            strength,
+            who: 0,
+        }
     }
 }
 

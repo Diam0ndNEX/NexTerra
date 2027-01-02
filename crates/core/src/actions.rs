@@ -65,12 +65,20 @@ pub struct Choice {
 
 impl Choice {
     pub fn new(action: Action, reason: i64, reason_value: i64) -> Choice {
-        Choice { action, reason, reason_value }
+        Choice {
+            action,
+            reason,
+            reason_value,
+        }
     }
 
     /// The default: work, with no special reason.
     pub fn work() -> Choice {
-        Choice { action: Action::Work, reason: REASON_NONE, reason_value: 0 }
+        Choice {
+            action: Action::Work,
+            reason: REASON_NONE,
+            reason_value: 0,
+        }
     }
 }
 

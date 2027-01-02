@@ -70,7 +70,10 @@ fn dijkstra(land: &[Region], src: usize, boat_adj: Option<&Vec<Vec<usize>>>) -> 
 /// True when region j is a coast: land that touches water.
 fn is_coast(land: &[Region], j: usize) -> bool {
     land[j].kind != Kind::Water
-        && land[j].neighbors.iter().any(|&k| land[k].kind == Kind::Water)
+        && land[j]
+            .neighbors
+            .iter()
+            .any(|&k| land[k].kind == Kind::Water)
 }
 
 /// True when coasts a and b are within three water regions of each
@@ -134,7 +137,11 @@ pub fn boat_adjacency(land: &[Region]) -> Vec<Vec<usize>> {
 /// boats exist; with boats, coast regions within three water regions
 /// of each other gain a high-cost crossing.
 pub fn build(land: &[Region], boats: bool) -> Vec<i64> {
-    let boat_adj = if boats { Some(boat_adjacency(land)) } else { None };
+    let boat_adj = if boats {
+        Some(boat_adjacency(land))
+    } else {
+        None
+    };
     let mut routes = vec![-1i64; REGIONS * REGIONS];
     for a in 0..REGIONS {
         if land[a].kind == Kind::Water {

@@ -151,6 +151,10 @@ pub struct Snapshot {
     pub follow_result: Option<String>,
     /// S5.2: the result of the newest split comparison, if any.
     pub split_result: Option<SplitSnap>,
+    /// S6.6: how many peoples hold beliefs; the god's power follows.
+    pub believers: usize,
+    /// S6.5: the places each people's legends name, for the eyes map.
+    pub myth_places: Vec<Vec<usize>>,
 }
 
 /// The newest events the page keeps: twenty.
@@ -265,6 +269,12 @@ pub fn snapshot(w: &World) -> Snapshot {
         jump_result: None,
         follow_result: None,
         split_result: None,
+        believers: w.beliefs.iter().filter(|b| b.total() >= 200).count(),
+        myth_places: w
+            .myths
+            .iter()
+            .map(|bank| bank.items.iter().map(|m| m.place).collect())
+            .collect(),
     }
 }
 
@@ -455,6 +465,23 @@ pub fn json_state(s: &Snapshot) -> String {
         out.push_str(if *v { "1" } else { "0" });
     }
     out.push_str(&format!("],\"autosaved_year\":{}", s.autosaved_year));
+    // S6.6: the number of believing peoples; S6.5: legend places.
+    out.push_str(&format!(",\"believers\":{}", s.believers));
+    out.push_str(&format!(",\"myth_places\":["));
+    for (i, places) in s.myth_places.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        for (j, p) in places.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push_str(&p.to_string());
+        }
+        out.push(']');
+    }
+    out.push(']');
     out.push_str(&format!(",\"god_count\":{}", s.god_count));
     out.push_str(&format!(
         ",\"jump_result\":{}",

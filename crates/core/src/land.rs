@@ -7,7 +7,13 @@ pub const HEIGHT: usize = 20;
 pub const REGIONS: usize = WIDTH * HEIGHT;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind { Water, Desert, Grass, Forest, Mountain }
+pub enum Kind {
+    Water,
+    Desert,
+    Grass,
+    Forest,
+    Mountain,
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Region {
@@ -92,7 +98,11 @@ pub fn generate(seed: u64) -> Vec<Region> {
                 Kind::Forest => (200, 400),
             };
             let capacity = between(draw(seed, 3, 0, i as u64), lo, hi);
-            Region { kind, capacity, neighbors: neighbors[i].clone() }
+            Region {
+                kind,
+                capacity,
+                neighbors: neighbors[i].clone(),
+            }
         })
         .collect()
 }

@@ -101,7 +101,10 @@ pub struct Learning {
 
 impl Learning {
     pub fn new() -> Learning {
-        Learning { episode: None, pending: Vec::new() }
+        Learning {
+            episode: None,
+            pending: Vec::new(),
+        }
     }
 
     /// A big choice was made: note it, and schedule the comparisons due

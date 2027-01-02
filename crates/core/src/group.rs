@@ -65,8 +65,7 @@ pub struct Group {
 /// Groups live sorted by (region, people_id, work), so equal groups sit together.
 impl Ord for Group {
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.region, self.people_id, self.work)
-            .cmp(&(other.region, other.people_id, other.work))
+        (self.region, self.people_id, self.work).cmp(&(other.region, other.people_id, other.work))
     }
 }
 
