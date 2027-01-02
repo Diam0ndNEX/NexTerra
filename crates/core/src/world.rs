@@ -18,6 +18,7 @@ use crate::feelings::Feelings;
 use crate::god;
 use crate::goods;
 use crate::group::{merge_small, Group, Work};
+use crate::persons;
 use crate::knowledge;
 use crate::land::{generate, Kind, Region, REGIONS, WIDTH};
 use crate::leaders::{
@@ -63,6 +64,8 @@ pub struct Country {
     pub capital: usize,
     /// The people whose leader rules.
     pub leader_people: usize,
+    /// S7.1: the year the country was founded; a city's age follows.
+    pub founded: i64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -170,6 +173,9 @@ pub struct World {
     /// S6.3: a legend war queued by the yearly beat and fought by the
     /// next war beat. Saved and hashed.
     pub legend_war: Option<(usize, usize)>,
+    /// S7.3: the people seen so far and their families. Saved and
+    /// hashed; once seen they live on.
+    pub people: persons::PeopleBank,
 }
 
 /// The fullest wild food a region can hold.
@@ -650,6 +656,7 @@ impl World {
             religions: vec![None; homes.len()],
             myths: (0..homes.len()).map(|_| myths::MythBank::new()).collect(),
             legend_war: None,
+            people: persons::PeopleBank::new(),
         }
     }
 
@@ -798,6 +805,7 @@ impl World {
             // S6.3: fading memories pass into legend, legends move
             // dials, and a strong legend can start a war.
             self.myths_beat();
+            self.people_beat();
             // Every fifty years the old small events squash into yearly
             // totals, keeping every event a kept one points to.
             let y = self.year() as i64;
@@ -2066,6 +2074,57 @@ impl World {
         }
     }
 
+    /// S7.3: once a year, the seen families live on: a death event in
+    /// a family's region can take its eldest member, and the killing
+    /// event is remembered, so the family matches the event log.
+    fn people_beat(&mut self) {
+        let year = self.year() as i64;
+        // The year that just ended: all of its events are in the log.
+        let y = year - 1;
+        if self.people.families.is_empty() {
+            return;
+        }
+        // The death events of that year, by region: region, event, year.
+        let mut deaths: Vec<(usize, i64, i64)> = Vec::new();
+        for e in self.events.events.iter() {
+            if e.year != y || e.place < 0 {
+                continue;
+            }
+            if matches!(
+                e.kind,
+                EV_WAR | EV_CONQUEST | EV_FAMINE | EV_PLAGUE | EV_DEATH_SPIKE
+            ) || e.kind == events::EV_LEGEND_WAR
+            {
+                deaths.push((e.place as usize, e.id, e.year));
+            }
+        }
+        for fi in 0..self.people.families.len() {
+            let region = self.people.families[fi].region;
+            let mut killer: Option<(i64, i64)> = None;
+            for &(r, id, ey) in deaths.iter() {
+                if r == region {
+                    killer = Some((id, ey));
+                    break;
+                }
+            }
+            let (kid, key) = match killer {
+                Some(t) => t,
+                None => continue,
+            };
+            // One loss per family per event, by a drawn chance.
+            let members = self.people.families[fi].members.clone();
+            for &m in members.iter().rev() {
+                if !self.people.persons[m].alive {
+                    continue;
+                }
+                if draw(self.seed, 903, m as u64, (key % 1000) as u64) % 6 == 0 {
+                    self.people.pass_away(m, key, kid);
+                    break;
+                }
+            }
+        }
+    }
+
     /// Share `loss` soldiers across the groups of one people in one
     /// region, and count the deaths in the ledger.
     fn war_losses(&mut self, region: usize, people: usize, loss: i64) {
@@ -2165,6 +2224,7 @@ impl World {
                 self.countries.push(Country {
                     capital: home,
                     leader_people: attacker,
+                    founded: year,
                 });
                 self.country_of[region] = (self.countries.len() - 1) as i64;
             }
@@ -3266,6 +3326,7 @@ impl World {
         for (ci, c) in self.countries.iter().enumerate() {
             h = draw(h, c.capital as u64, ci as u64, 53);
             h = draw(h, c.leader_people as u64, ci as u64, 54);
+            h = draw(h, c.founded as u64, ci as u64, 84);
         }
         for i in 0..REGIONS {
             h = draw(h, self.country_of[i] as u64, i as u64, 55);
@@ -3329,6 +3390,31 @@ impl World {
             Some((a, v)) => {
                 h = draw(h, a as u64, 0, 83);
                 h = draw(h, v as u64, 1, 83);
+            }
+        }
+        // S7.3: the seen people and their families are part of the
+        // history; once seen they live on.
+        h = draw(h, self.people.families.len() as u64, 0, 85);
+        for f in self.people.families.iter() {
+            h = draw(h, f.people_id as u64, f.id as u64, 85);
+            h = draw(h, f.region as u64, f.id as u64, 86);
+            for &m in f.members.iter() {
+                h = draw(h, m as u64, f.id as u64, 87);
+            }
+        }
+        for pr in self.people.persons.iter() {
+            let base = pr.id as u64 * 8;
+            h = draw(h, pr.people_id as u64, base, 88);
+            h = draw(h, pr.region as u64, base + 1, 88);
+            h = draw(h, pr.family as u64, base + 2, 88);
+            h = draw(h, pr.birth_year as u64, base + 3, 89);
+            h = draw(h, pr.role as u64, base + 4, 89);
+            h = draw(h, pr.alive as u64, base + 5, 89);
+            h = draw(h, pr.first_seen as u64, base + 6, 90);
+            h = draw(h, pr.death_year as u64, base + 7, 90);
+            h = draw(h, pr.death_event as u64, base, 91);
+            for c in pr.name.chars() {
+                h = draw(h, c as u64, base + 1, 91);
             }
         }
         h

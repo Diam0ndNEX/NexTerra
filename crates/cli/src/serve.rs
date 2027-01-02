@@ -40,6 +40,9 @@ pub struct Control {
     /// S5.2: split request (years ahead plus god actions).
     pub split_request: Option<SplitReq>,
     pub split_result: Option<SplitSnap>,
+    /// S7.3: a person request (region, people_id), cleared when served.
+    pub person_request: Option<(usize, usize)>,
+    pub person_result: Option<PersonSnap>,
 }
 
 /// S5.2: a split-time request: run N more years with and without the
@@ -48,6 +51,58 @@ pub struct Control {
 pub struct SplitReq {
     pub years: u64,
     pub gods: Vec<nexterra_core::god::GodAction>,
+}
+
+/// S7.1: one city as the page sees it: real numbers, real age.
+#[derive(Clone, Debug)]
+pub struct CitySnap {
+    pub region: usize,
+    pub population: i64,
+    pub houses: usize,
+    pub age: i64,
+    pub temple: bool,
+    pub market: bool,
+    pub walls: bool,
+    pub ruins: i64,
+    pub name: String,
+    pub crowds: Vec<CrowdSnap>,
+}
+
+/// S7.2: what one group in a city is doing right now.
+#[derive(Clone, Debug)]
+pub struct CrowdSnap {
+    pub people_id: usize,
+    pub work: i64,
+    pub action: String,
+}
+
+/// S7.3: one member of a seen family, as the page sees it.
+#[derive(Clone, Debug)]
+pub struct FamilyMemberSnap {
+    pub name: String,
+    pub birth_year: i64,
+    pub role: i64,
+    pub alive: bool,
+}
+
+/// S7.3: one person as the page sees it: name, family, memories, and
+/// the scars and tragedies the event log says they lived through.
+#[derive(Clone, Debug)]
+pub struct PersonSnap {
+    pub id: usize,
+    pub name: String,
+    pub people_id: usize,
+    pub region: usize,
+    pub family_id: usize,
+    pub birth_year: i64,
+    pub role: i64,
+    pub alive: bool,
+    pub death_year: i64,
+    pub death_event: i64,
+    pub scars: i64,
+    pub tragedies: i64,
+    pub family: Vec<FamilyMemberSnap>,
+    pub memories: Vec<String>,
 }
 
 /// One story, as the page sees it: two sentences and where it happened.
@@ -155,12 +210,224 @@ pub struct Snapshot {
     pub believers: usize,
     /// S6.5: the places each people's legends name, for the eyes map.
     pub myth_places: Vec<Vec<usize>>,
+    /// S7.1: the cities, grown from their real numbers and age.
+    pub cities: Vec<CitySnap>,
+    /// S7.3: the person the page asked to see, if any.
+    pub person: Option<PersonSnap>,
 }
 
 /// The newest events the page keeps: twenty.
 pub const RECENT_EVENTS: usize = 20;
 
 /// Take a snapshot. A pure read: the fingerprint never sees it.
+/// S7.1: the cities of a world: a capital, or a region where 300 or
+/// more people live. Houses, age, temple, market, walls and ruins all
+/// come from the world's real numbers.
+fn city_snaps(w: &World) -> Vec<CitySnap> {
+    use nexterra_core::events::{
+        EV_CONQUEST, EV_DEATH_SPIKE, EV_FAMINE, EV_PLAGUE, EV_WAR,
+    };
+    let year = w.year() as i64;
+    let mut out = Vec::new();
+    // Regions that saw a death this year, for the funeral crowds.
+    let mut died_this_year: Vec<usize> = Vec::new();
+    for e in w.events.events.iter() {
+        if e.year != year || e.place < 0 {
+            continue;
+        }
+        if matches!(e.kind, EV_WAR | EV_CONQUEST | EV_FAMINE | EV_PLAGUE | EV_DEATH_SPIKE)
+            || e.kind == nexterra_core::events::EV_LEGEND_WAR
+        {
+            let r = e.place as usize;
+            if !died_this_year.contains(&r) {
+                died_this_year.push(r);
+            }
+        }
+    }
+    for r in 0..REGIONS {
+        let pop: i64 = w.groups.iter().filter(|g| g.region == r).map(|g| g.band.people()).sum();
+        let country = w.countries.iter().find(|c| c.capital == r);
+        if country.is_none() && pop < 300 {
+            continue;
+        }
+        let founded = country.map(|c| c.founded).unwrap_or(year);
+        let age = (year - founded).max(0);
+        let houses = (pop / 6).clamp(1, 400) as usize;
+        let temple = w
+            .religions
+            .iter()
+            .any(|rel| rel.as_ref().map(|x| x.holy_place == r).unwrap_or(false));
+        let market = (0..REGIONS).any(|o| o != r && w.routes[r * REGIONS + o] > 0);
+        let mut walls = false;
+        let mut ruins = 0i64;
+        for e in w.events.events.iter() {
+            if e.place as usize != r {
+                continue;
+            }
+            match e.kind {
+                EV_WAR | EV_CONQUEST | nexterra_core::events::EV_LEGEND_WAR => walls = true,
+                EV_PLAGUE | EV_DEATH_SPIKE if e.size >= 100 => ruins += 1,
+                _ => {}
+            }
+        }
+        // The city is named after its largest group.
+        let mut biggest = 0i64;
+        let mut big_people = 0usize;
+        for g in w.groups.iter() {
+            if g.region == r && g.band.people() > biggest {
+                biggest = g.band.people();
+                big_people = g.people_id;
+            }
+        }
+        let name = if biggest > 0 && big_people < w.names.len() {
+            format!("{} hold", w.names[big_people])
+        } else {
+            format!("region {}", r)
+        };
+        // S7.2: the crowds, from each group's real feelings and news.
+        let mut crowds = Vec::new();
+        for g in w.groups.iter() {
+            if g.region != r {
+                continue;
+            }
+            let action = if died_this_year.contains(&r) {
+                "funeral"
+            } else if g.feelings.anger > 600 && g.feelings.fear > 500 {
+                "riot"
+            } else if g.feelings.hope > 600 && g.feelings.loyalty > 500 {
+                "parade"
+            } else {
+                "market"
+            };
+            crowds.push(CrowdSnap {
+                people_id: g.people_id,
+                work: g.work.code(),
+                action: action.to_string(),
+            });
+        }
+        out.push(CitySnap {
+            region: r,
+            population: pop,
+            houses,
+            age,
+            temple,
+            market,
+            walls,
+            ruins: ruins.min(9),
+            name,
+            crowds,
+        });
+    }
+    out
+}
+
+/// S7.3: the sentence a group remembers, in plain words.
+fn memory_sentence(m: &nexterra_core::memory::Memory, names: &[String]) -> String {
+    use nexterra_core::memory::{
+        MEM_DEATHS, MEM_MOVE, MEM_PLAGUE, MEM_PROTEST, MEM_STARVATION, MEM_WAR,
+    };
+    let who = if m.who > 0 && (m.who as usize) < names.len() {
+        names[m.who as usize - 1].clone()
+    } else {
+        "someone".to_string()
+    };
+    match m.kind {
+        MEM_STARVATION => format!("the hunger year of {} (year {})", who, m.year),
+        MEM_DEATHS => format!("the many deaths of {} (year {})", who, m.year),
+        MEM_PROTEST => format!("the protest against {} (year {})", who, m.year),
+        MEM_MOVE => format!("the move to new lands (year {})", m.year),
+        MEM_WAR => format!("the war with {} (year {})", who, m.year),
+        MEM_PLAGUE => format!("the plague year of {} (year {})", who, m.year),
+        _ => format!("something happened in year {}", m.year),
+    }
+}
+
+/// S7.3: make (or hand back) the person of a clicked group, with the
+/// scars and tragedies the event log says they lived through.
+fn make_person_view(w: &mut World, region: usize, people_id: usize) -> PersonSnap {
+    use nexterra_core::events::{
+        EV_CONQUEST, EV_DEATH_SPIKE, EV_FAMINE, EV_PLAGUE, EV_WAR,
+    };
+    let year = w.year() as i64;
+    let mut children = 0i64;
+    let mut adults = 0i64;
+    let mut old = 0i64;
+    let mut memories: Vec<String> = Vec::new();
+    for g in w.groups.iter() {
+        if g.region == region && g.people_id == people_id {
+            children += g.band.children;
+            adults += g.band.adults;
+            old += g.band.old;
+            for m in g.memories.items.iter().take(3) {
+                memories.push(memory_sentence(m, &w.names));
+            }
+        }
+    }
+    let pid = w.people.see(w.seed, people_id, region, year, children, adults, old);
+    if pid == usize::MAX {
+        return PersonSnap {
+            id: usize::MAX,
+            name: "nobody here".to_string(),
+            people_id,
+            region,
+            family_id: usize::MAX,
+            birth_year: 0,
+            role: 1,
+            alive: false,
+            death_year: -1,
+            death_event: -1,
+            scars: 0,
+            tragedies: 0,
+            family: Vec::new(),
+            memories: Vec::new(),
+        };
+    }
+    let p = w.people.persons[pid].clone();
+    // Scars and tragedies: what this person lived through, from the log.
+    let mut scars = 0i64;
+    let mut tragedies = 0i64;
+    for e in w.events.events.iter() {
+        if e.place as usize != region || e.year < p.birth_year {
+            continue;
+        }
+        match e.kind {
+            EV_WAR | EV_CONQUEST | nexterra_core::events::EV_LEGEND_WAR => scars += 1,
+            EV_FAMINE | EV_PLAGUE | EV_DEATH_SPIKE => tragedies += 1,
+            _ => {}
+        }
+    }
+    let fam = w.people.families[p.family].clone();
+    let family: Vec<FamilyMemberSnap> = fam
+        .members
+        .iter()
+        .map(|&m| {
+            let q = &w.people.persons[m];
+            FamilyMemberSnap {
+                name: q.name.clone(),
+                birth_year: q.birth_year,
+                role: q.role,
+                alive: q.alive,
+            }
+        })
+        .collect();
+    PersonSnap {
+        id: pid,
+        name: p.name,
+        people_id,
+        region,
+        family_id: p.family,
+        birth_year: p.birth_year,
+        role: p.role,
+        alive: p.alive,
+        death_year: p.death_year,
+        death_event: p.death_event,
+        scars,
+        tragedies,
+        family,
+        memories,
+    }
+}
+
 pub fn snapshot(w: &World) -> Snapshot {
     let mut groups = Vec::with_capacity(w.groups.len());
     for g in &w.groups {
@@ -269,6 +536,8 @@ pub fn snapshot(w: &World) -> Snapshot {
         jump_result: None,
         follow_result: None,
         split_result: None,
+        cities: city_snaps(w),
+        person: None,
         believers: w.beliefs.iter().filter(|b| b.total() >= 200).count(),
         myth_places: w
             .myths
@@ -482,6 +751,80 @@ pub fn json_state(s: &Snapshot) -> String {
         out.push(']');
     }
     out.push(']');
+    // S7.1: the cities, for the zoom view.
+    out.push_str(&format!(",\"cities\":["));
+    for (i, c) in s.cities.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"region\":{},\"population\":{},\"houses\":{},\"age\":{},\"temple\":{},\"market\":{},\"walls\":{},\"ruins\":{},\"name\":\"{}\",\"crowds\":[",
+            c.region,
+            c.population,
+            c.houses,
+            c.age,
+            c.temple as i64,
+            c.market as i64,
+            c.walls as i64,
+            c.ruins,
+            jesc(&c.name)
+        ));
+        for (j, cr) in c.crowds.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"people_id\":{},\"work\":{},\"action\":\"{}\"}}",
+                cr.people_id,
+                cr.work,
+                jesc(&cr.action)
+            ));
+        }
+        out.push_str("]}");
+    }
+    out.push(']');
+    // S7.3: the person the page asked to see.
+    out.push_str(&format!(",\"person\":"));
+    match &s.person {
+        None => out.push_str("null"),
+        Some(p) => {
+            out.push_str(&format!(
+                "{{\"id\":{},\"name\":\"{}\",\"people_id\":{},\"region\":{},\"family_id\":{},\"birth_year\":{},\"role\":{},\"alive\":{},\"death_year\":{},\"death_event\":{},\"scars\":{},\"tragedies\":{},\"family\":[",
+                p.id,
+                jesc(&p.name),
+                p.people_id,
+                p.region,
+                p.family_id,
+                p.birth_year,
+                p.role,
+                p.alive as i64,
+                p.death_year,
+                p.death_event,
+                p.scars,
+                p.tragedies
+            ));
+            for (i, m) in p.family.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!(
+                    "{{\"name\":\"{}\",\"birth_year\":{},\"role\":{},\"alive\":{}}}",
+                    jesc(&m.name),
+                    m.birth_year,
+                    m.role,
+                    m.alive as i64
+                ));
+            }
+            out.push_str("],\"memories\":[");
+            for (i, mem) in p.memories.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!("\"{}\"", jesc(mem)));
+            }
+            out.push_str("]}");
+        }
+    }
     out.push_str(&format!(",\"god_count\":{}", s.god_count));
     out.push_str(&format!(
         ",\"jump_result\":{}",
@@ -596,6 +939,12 @@ fn serve_requests(w: &mut World, wctrl: &Arc<Mutex<Control>>, last_stories: &mut
                 w.apply_god(&a);
             }
         }
+    }
+    // S7.3: a person request: make the person, keep the result.
+    let person = { wctrl.lock().unwrap().person_request.take() };
+    if let Some((region, people_id)) = person {
+        let view = make_person_view(w, region, people_id);
+        wctrl.lock().unwrap().person_result = Some(view);
     }
     // S5.6: jump ahead until something important happens.
     let jump = { wctrl.lock().unwrap().jump_request.take() };
@@ -837,6 +1186,17 @@ pub fn handle(
             if let Some(sr) = json_field(body, "stories").and_then(|v| v.parse::<u64>().ok()) {
                 control.stories_request = sr;
             }
+            // S7.3: a person request: the region and the people clicked.
+            if let Some(pp) = json_field(body, "person") {
+                let region =
+                    json_field(&pp, "region").and_then(|v| v.parse::<i64>().ok()).unwrap_or(-1);
+                let people =
+                    json_field(&pp, "people").and_then(|v| v.parse::<i64>().ok()).unwrap_or(-1);
+                if region >= 0 && people >= 0 {
+                    control.person_request = Some((region as usize, people as usize));
+                    control.person_result = None;
+                }
+            }
             if let Some(sp) = json_field(body, "split") {
                 let years = json_field(&sp, "years")
                     .and_then(|v| v.parse::<u64>().ok())
@@ -970,6 +1330,8 @@ pub fn run(seed: u64, port: u16, lan: bool) {
         stories_busy: false,
         split_request: None,
         split_result: None,
+        person_request: None,
+        person_result: None,
     }));
     let start = World::new(seed);
     let snap: Arc<Mutex<Snapshot>> = Arc::new(Mutex::new(snapshot(&start)));
@@ -1008,6 +1370,7 @@ pub fn run(seed: u64, port: u16, lan: bool) {
                     s.jump_result = c.jump_result.clone();
                     s.follow_result = c.follow_result.clone();
                     s.split_result = c.split_result.clone();
+                    s.person = c.person_result.clone();
                 }
                 *wsnap.lock().unwrap() = s;
             }
@@ -1095,6 +1458,8 @@ mod tests {
             stories_busy: false,
             split_request: None,
             split_result: None,
+            person_request: None,
+            person_result: None,
         };
         let (status, ctype, body) = handle("GET", "/", "", &land, &s, &mut control);
         assert_eq!(status, 200);
@@ -1139,6 +1504,8 @@ mod tests {
             stories_busy: false,
             split_request: None,
             split_result: None,
+            person_request: None,
+            person_result: None,
         };
         let (status, _, _) = handle(
             "POST",
@@ -1179,6 +1546,8 @@ mod tests {
             stories_busy: false,
             split_request: None,
             split_result: None,
+            person_request: None,
+            person_result: None,
         };
         let (status, _, _) = handle(
             "POST",

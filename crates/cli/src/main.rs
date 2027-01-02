@@ -72,7 +72,8 @@ fn parse(args: &[String]) -> Args {
                 || c == "jump"
                 || c == "beliefs"
                 || c == "myths"
-                || c == "history" =>
+                || c == "history"
+                || c == "families" =>
         {
             c.clone()
         }
@@ -380,6 +381,75 @@ fn do_beliefs(a: &Args) {
         if let Some(r) = &w.religions[t] {
             println!("people {} follows: {}", w.names[t], r.rules_line());
         }
+    }
+}
+
+/// S7.3: the families of a world: run it while watching every group,
+/// then show the families, the people, and whether every death
+/// matches the event log.
+fn do_families(a: &Args) {
+    let mut w = World::new(a.seed);
+    // Watch every group every year, so families form as the world runs.
+    for _year in 1..=a.years {
+        for _ in 0..52 {
+            w.step();
+        }
+        let now = w.year() as i64;
+        for g in w.groups.iter() {
+            let (ch, ad, ol) = (g.band.children, g.band.adults, g.band.old);
+            w.people.see(w.seed, g.people_id, g.region, now, ch, ad, ol);
+        }
+    }
+    println!(
+        "families of seed {} after {} years: {} families, {} people",
+        a.seed,
+        a.years,
+        w.people.families.len(),
+        w.people.persons.len()
+    );
+    for f in w.people.families.iter() {
+        let names: Vec<String> = f
+            .members
+            .iter()
+            .map(|&m| w.people.persons[m].name.clone())
+            .collect();
+        let lost = f
+            .members
+            .iter()
+            .filter(|&&m| !w.people.persons[m].alive)
+            .count();
+        println!(
+            "family {} of people {} in region {}: {} ({} lost)",
+            f.id,
+            f.people_id,
+            f.region,
+            names.join(", "),
+            lost
+        );
+    }
+    let mut dead = 0usize;
+    let mut matched = 0usize;
+    let mut mismatched = 0usize;
+    for p in w.people.persons.iter() {
+        if p.alive {
+            continue;
+        }
+        dead += 1;
+        // The family's story must match the event log.
+        let ok = w
+            .events
+            .events
+            .iter()
+            .any(|e| e.id == p.death_event && e.year == p.death_year && e.place as usize == p.region);
+        if ok {
+            matched += 1;
+        } else {
+            mismatched += 1;
+        }
+    }
+    println!("{} deaths, {} match the log, {} do not", dead, matched, mismatched);
+    if mismatched > 0 {
+        std::process::exit(1);
     }
 }
 
@@ -761,6 +831,10 @@ fn main() {
     }
     if a.command == "history" {
         do_history(&a);
+        return;
+    }
+    if a.command == "families" {
+        do_families(&a);
         return;
     }
     if a.command == "serve" {

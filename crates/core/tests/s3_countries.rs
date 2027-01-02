@@ -34,6 +34,7 @@ fn country_setup(w: &mut World, far_hunger: i64) -> (usize, usize) {
     w.countries.push(Country {
         capital: home,
         leader_people: 0,
+        founded: 0,
     });
     w.country_of[home] = 0;
     w.country_of[far] = 0;
@@ -96,8 +97,8 @@ fn neighbouring_countries_union() {
     let second = (0..REGIONS)
         .find(|&r| r != ra && r != rb && w.routes[ra * REGIONS + r] >= 0)
         .expect("a second region");
-    w.countries.push(Country { capital: ra, leader_people: 0 });
-    w.countries.push(Country { capital: rb, leader_people: 1 });
+    w.countries.push(Country { capital: ra, leader_people: 0, founded: 0 });
+    w.countries.push(Country { capital: rb, leader_people: 1, founded: 0 });
     w.country_of[ra] = 0;
     w.country_of[second] = 0;
     w.country_of[rb] = 1;
@@ -124,7 +125,7 @@ fn a_governor_reports_and_steals() {
             c >= 13 && c <= 25
         })
         .expect("a governed region");
-    w.countries.push(Country { capital: home, leader_people: 0 });
+    w.countries.push(Country { capital: home, leader_people: 0, founded: 0 });
     w.country_of[home] = 0;
     w.country_of[far] = 0;
     let movers: Vec<usize> = (0..w.groups.len())

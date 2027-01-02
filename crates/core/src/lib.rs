@@ -16,6 +16,7 @@ pub mod memory;
 pub mod myths;
 pub mod names;
 pub mod people;
+pub mod persons;
 pub mod rng;
 pub mod routes;
 pub mod save;

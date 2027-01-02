@@ -20,10 +20,11 @@ use crate::leaders::{Leader, NAMES};
 use crate::learning::{Episode, Learning, LearningMove, PendingCheck, MAX_PENDING};
 use crate::memory::{Memories, Memory, MAX_MEMORIES};
 use crate::myths;
+use crate::persons;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 17";
+pub const HEADER: &str = "nexterra 18";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -233,7 +234,7 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     // S3.8: the countries and which country holds each region.
     out.push_str(&format!("{}\n", w.countries.len()));
     for c in &w.countries {
-        out.push_str(&format!("{} {}\n", c.capital, c.leader_people));
+        out.push_str(&format!("{} {} {}\n", c.capital, c.leader_people, c.founded));
     }
     out.push_str(&format!("{}\n", w.country_of.len()));
     for v in &w.country_of {
@@ -296,6 +297,36 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     match w.legend_war {
         None => out.push_str("legend_war -1 -1\n"),
         Some((a, v)) => out.push_str(&format!("legend_war {} {}\n", a, v)),
+    }
+    // S7.3: the people seen so far, their families and their deaths.
+    out.push_str(&format!("families {}\n", w.people.families.len()));
+    for f in &w.people.families {
+        let members: Vec<String> = f.members.iter().map(|m| m.to_string()).collect();
+        out.push_str(&format!(
+            "family {} {} {} {} {}\n",
+            f.id,
+            f.people_id,
+            f.region,
+            f.members.len(),
+            members.join(" ")
+        ));
+    }
+    out.push_str(&format!("persons {}\n", w.people.persons.len()));
+    for pr in &w.people.persons {
+        out.push_str(&format!(
+            "person {} {} {} {} {} {} {} {} {} {} {}\n",
+            pr.id,
+            pr.name,
+            pr.people_id,
+            pr.region,
+            pr.family,
+            pr.birth_year,
+            pr.role,
+            pr.alive as i64,
+            pr.first_seen,
+            pr.death_year,
+            pr.death_event
+        ));
     }
     out.push_str(&format!("{}\n", w.events.next_id));
     for e in &w.events.events {
@@ -734,15 +765,17 @@ pub fn load(path: &Path) -> io::Result<World> {
     }
     let mut countries: Vec<crate::world::Country> = Vec::new();
     for _ in 0..country_n {
-        let c = cols(lines.next(), 2)?;
+        let c = cols(lines.next(), 3)?;
         let capital = c[0].parse::<usize>().map_err(|_| invalid())?;
         let leader_people = c[1].parse::<usize>().map_err(|_| invalid())?;
-        if capital >= REGIONS || leader_people >= n_peoples {
+        let founded = parse_i64(c[2])?;
+        if capital >= REGIONS || leader_people >= n_peoples || founded < -1 {
             return Err(invalid());
         }
         countries.push(crate::world::Country {
             capital,
             leader_people,
+            founded,
         });
     }
     let coff_n = parse_i64(cols(lines.next(), 1)?[0])?;
@@ -954,6 +987,86 @@ pub fn load(path: &Path) -> io::Result<World> {
         }
         Some((la as usize, lv as usize))
     };
+    // S7.3: the people seen so far.
+    let fc = cols(lines.next(), 2)?;
+    if fc[0] != "families" {
+        return Err(invalid());
+    }
+    let n_fam = fc[1].parse::<usize>().map_err(|_| invalid())?;
+    let mut families: Vec<persons::Family> = Vec::new();
+    for _ in 0..n_fam {
+        let fl: Vec<&str> = lines.next().ok_or_else(invalid)?.split(' ').collect();
+        if fl.len() < 5 || fl[0] != "family" {
+            return Err(invalid());
+        }
+        let fid = fl[1].parse::<usize>().map_err(|_| invalid())?;
+        let fpp = fl[2].parse::<usize>().map_err(|_| invalid())?;
+        let fr = fl[3].parse::<usize>().map_err(|_| invalid())?;
+        let nm = fl[4].parse::<usize>().map_err(|_| invalid())?;
+        if fl.len() != 5 + nm || fpp >= n_p || fr >= REGIONS {
+            return Err(invalid());
+        }
+        let mut members: Vec<usize> = Vec::new();
+        for m in &fl[5..5 + nm] {
+            members.push(m.parse::<usize>().map_err(|_| invalid())?);
+        }
+        families.push(persons::Family {
+            id: fid,
+            people_id: fpp,
+            region: fr,
+            members,
+        });
+    }
+    let pc = cols(lines.next(), 2)?;
+    if pc[0] != "persons" {
+        return Err(invalid());
+    }
+    let n_per = pc[1].parse::<usize>().map_err(|_| invalid())?;
+    let mut persons: Vec<persons::Person> = Vec::new();
+    for _ in 0..n_per {
+        let c = cols(lines.next(), 12)?;
+        if c[0] != "person" {
+            return Err(invalid());
+        }
+        let id = c[1].parse::<usize>().map_err(|_| invalid())?;
+        let name = c[2].to_string();
+        let pp = c[3].parse::<usize>().map_err(|_| invalid())?;
+        let r = c[4].parse::<usize>().map_err(|_| invalid())?;
+        let fam = c[5].parse::<usize>().map_err(|_| invalid())?;
+        let birth = parse_i64(c[6])?;
+        let role = parse_i64(c[7])?;
+        let alive = c[8].parse::<i64>().map_err(|_| invalid())?;
+        let seen = parse_i64(c[9])?;
+        let dy = parse_i64(c[10])?;
+        let de = c[11].parse::<i64>().map_err(|_| invalid())?;
+        if id >= n_per || pp >= n_p || r >= REGIONS || fam >= n_fam || role < 0 || role > 2 {
+            return Err(invalid());
+        }
+        if alive != 0 && alive != 1 {
+            return Err(invalid());
+        }
+        persons.push(persons::Person {
+            id,
+            name,
+            people_id: pp,
+            region: r,
+            family: fam,
+            birth_year: birth,
+            role,
+            alive: alive == 1,
+            first_seen: seen,
+            death_year: dy,
+            death_event: de,
+        });
+    }
+    for f in families.iter() {
+        for &m in f.members.iter() {
+            if m >= n_per {
+                return Err(invalid());
+            }
+        }
+    }
+    w.people = persons::PeopleBank { persons, families };
     // The event log: the next permanent id, then one line per event.
     let next_id = parse_i64(cols(lines.next(), 1)?[0])?;
     if next_id < 0 {

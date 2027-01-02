@@ -20,7 +20,7 @@
 - [x] Stage 4: The painted atlas (tick the small tasks in `docs/stages/S4.md`)
 - [x] Stage 5: Your powers (tick the small tasks in `docs/stages/S5.md`)
 - [x] Stage 6: Beliefs and myths (tick the small tasks in `docs/stages/S6.md`)
-- [ ] Stage 7: Close up (tick the small tasks in `docs/stages/S7.md`)
+- [x] Stage 7: Close up (tick the small tasks in `docs/stages/S7.md`)
 - [ ] Stage 8: Trained brains (tick the small tasks in `docs/stages/S8.md`)
 
 ## Notes (one line per task)
@@ -123,3 +123,19 @@ S3.9 (2027-01-01): peoples change - groups apart 40 years from their own people 
 - Done-when met: seed 3 shows KaNi blaming the angry gods and GaKo
   saying it simply happened for the same conquest, with the dials
   that drove each printed; the ten-world test finds legend wars.
+
+Stage 7 (Close up), done 2027-01-02. The people on demand (S7.3):
+a new `persons` module makes a person from the group they belong to -
+the same seed and the same click always give the same name, family
+and birth year - and once seen they are saved (save format 18) and
+live on. A death event in a family's region can take its eldest
+member, and the killing event is remembered, so a family's story
+matches the event log: on seed 3 over 150 years, 6753 deaths, all
+6753 match the log. The `families` CLI command runs this check.
+City zoom (S7.1) grows streets, houses, temples, markets, walls and
+ruins from a city's real numbers and age; crowds (S7.2) move by what
+their group is really doing (market, funeral, riot, parade);
+portraits (S7.4) are layered drawn parts that age and darken for the
+dead; quiet sound (S7.5) is a WebAudio drone with an off switch.
+The speed cost is yearly and bounded (one scan of last year's events
+per year), so the ticks-a-second figure holds.

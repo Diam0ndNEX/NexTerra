@@ -38,6 +38,18 @@ fn push_part(out: &mut String, part: &str) {
     out.push_str(chars.as_str());
 }
 
+/// S7.3: the name of a person: two syllables, drawn from the same
+/// tables, so the same family and member always share a name.
+pub fn person_name(seed: u64, family: usize, member: usize) -> String {
+    let stream = family as u64 * 8 + member as u64;
+    let mut out = String::new();
+    let first = draw(seed, 901, stream, 0) % 12;
+    push_part(&mut out, STARTS[first as usize]);
+    let mid = draw(seed, 901, stream, 1) % 10;
+    push_part(&mut out, MIDS[mid as usize]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

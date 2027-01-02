@@ -92,6 +92,7 @@ body.idle #panel{opacity:.25}
   <span class="chip small" id="chipFps">— fps</span>
   <span class="chip small" id="chipSave">autosave: —</span>
   <button id="btnEvening" title="evening mode">evening</button>
+  <button id="btnSound" title="quiet sound">sound: off</button>
 </div>
 
 <div id="bottomleft">
@@ -979,6 +980,80 @@ function drawOverlay(){
     octx.globalAlpha = 1;
   }
 
+  // ---- S7.1: cities, grown from their real numbers ----
+  const cityAlpha = smooth(2.0, 3.0, scale);
+  if (cityAlpha > 0.02 && state.cities){
+    octx.globalAlpha = cityAlpha;
+    for (const c of state.cities){
+      const ci = c.region;
+      if (!visible(ci)) continue;
+      const [ccx, ccy] = centerOf(ci);
+      const [csx, csy] = worldToScreen(ccx, ccy);
+      const cs = Math.min(1.4, scale / 5);
+      const ageF = Math.min(1, c.age / 200);
+      // walls
+      if (c.walls){
+        octx.strokeStyle = evening ? "rgba(150,130,100,0.8)" : "rgba(80,64,44,0.8)";
+        octx.lineWidth = 1.5 * cs;
+        octx.beginPath();
+        octx.ellipse(csx, csy, 34 * cs, 24 * cs, 0, 0, 7);
+        octx.stroke();
+      }
+      // houses: small rectangles, denser the older the city
+      const nH = Math.min(36, c.houses);
+      for (let h = 0; h < nH; h++){
+        const rj = mulberry32(seed * 7 + ci * 313 + h * 17);
+        const ang = rj() * Math.PI * 2;
+        const rad = (7 + rj() * 20) * cs * (0.7 + ageF * 0.5);
+        const hx = csx + Math.cos(ang) * rad;
+        const hy = csy + Math.sin(ang) * rad * 0.7;
+        const hw = (2.2 + rj() * 2.2) * cs;
+        const hh = (2.6 + rj() * 2.6 + ageF * 3.4) * cs;
+        octx.fillStyle = evening ? "rgba(122,102,78,0.92)" : "rgba(92,74,52,0.92)";
+        octx.fillRect(hx - hw / 2, hy - hh, hw, hh);
+      }
+      // temple: a taller building with a spire
+      if (c.temple){
+        octx.fillStyle = evening ? "rgba(190,170,130,0.95)" : "rgba(140,118,84,0.95)";
+        octx.fillRect(csx - 3 * cs, csy - 12 * cs, 6 * cs, 12 * cs);
+        octx.beginPath();
+        octx.moveTo(csx - 4 * cs, csy - 12 * cs);
+        octx.lineTo(csx, csy - 18 * cs);
+        octx.lineTo(csx + 4 * cs, csy - 12 * cs);
+        octx.fill();
+      }
+      // market: a tent
+      if (c.market){
+        octx.fillStyle = evening ? "rgba(170,90,60,0.9)" : "rgba(150,80,52,0.9)";
+        octx.beginPath();
+        octx.moveTo(csx + 10 * cs, csy + 4 * cs);
+        octx.lineTo(csx + 14 * cs, csy - 3 * cs);
+        octx.lineTo(csx + 18 * cs, csy + 4 * cs);
+        octx.fill();
+      }
+      // ruins: grey stumps where plagues and death spikes struck
+      for (let r = 0; r < c.ruins; r++){
+        const rj = mulberry32(seed * 11 + ci * 577 + r * 91);
+        const ang = rj() * Math.PI * 2;
+        const rad = (10 + rj() * 18) * cs;
+        const rx = csx + Math.cos(ang) * rad;
+        const ry = csy + Math.sin(ang) * rad * 0.7;
+        octx.fillStyle = "rgba(120,116,108,0.85)";
+        octx.fillRect(rx - 1.6 * cs, ry - 2.4 * cs, 3.2 * cs, 2.4 * cs);
+      }
+      // S7.2: the crowds, moving by what they are doing
+      for (const cr of c.crowds) drawCrowd(cr, csx, csy, cs, ci);
+      // the city's name, once close
+      if (scale > 3.5){
+        octx.font = "11px Georgia, serif";
+        octx.textAlign = "center";
+        octx.fillStyle = evening ? "rgba(220,210,186,0.9)" : "rgba(52,44,30,0.9)";
+        octx.fillText(c.name + " (age " + c.age + ")", csx, csy - 26 * cs);
+      }
+    }
+    octx.globalAlpha = 1;
+  }
+
   // selection ring
   if (sel != null){
     const [sx, sy] = worldToScreen(...centerOf(sel));
@@ -1092,6 +1167,28 @@ function pick(px, py){
   const cx = Math.floor(wx / CW - 0.5 * (cy % 2));
   if (!(cx >= 0 && cx < W)){ closePanel(); return; }
   sel = cy * W + cx;
+  // S7.3: zoomed into a city, meeting the nearest group.
+  if (scale > 2.2 && state && state.cities){
+    const city = state.cities.find(c => c.region === sel);
+    if (city && city.crowds.length){
+      const [ccx, ccy] = centerOf(sel);
+      const [csx, csy] = worldToScreen(ccx, ccy);
+      const cs = Math.min(1.4, scale / 5);
+      let best = null, bestD = 1e18;
+      for (const cr of city.crowds){
+        const ang = (cr.people_id % 8) / 8 * Math.PI * 2;
+        const gx = csx + Math.cos(ang) * 16 * cs;
+        const gy = csy + Math.sin(ang) * 16 * cs * 0.7;
+        const d = (gx - px) * (gx - px) + (gy - py) * (gy - py);
+        if (d < bestD){ bestD = d; best = cr; }
+      }
+      if (best && bestD < 6000){
+        postControl({ person: { region: sel, people: best.people_id } });
+        showToast("meeting a person of " + city.name);
+        soundPluck();
+      }
+    }
+  }
   openPanel();
   overlayDirty = true;
 }
@@ -1324,9 +1421,163 @@ async function poll(){
     tlUpdate();
     rebuildDataTextures();
     powersPoll(s);
+    renderPersonCard();
     if ($("panel").classList.contains("open")) renderPanel();
   } catch (e){ /* the server hiccuped; keep the last state */ }
 }
+
+/* ---------- S7: cities, people, portraits, sound ---------- */
+function escHtml(t){
+  return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// S7.2: one crowd in a city, moving by what it is doing.
+function drawCrowd(cr, sx, sy, cs, region){
+  const t = state ? state.tick : 0;
+  const col = peopleColor(cr.people_id);
+  const n = 4 + (cr.people_id % 4);
+  const baseA = octx.globalAlpha;
+  for (let p = 0; p < n; p++){
+    let ang, rad, alpha = 1;
+    if (cr.action === "funeral"){
+      ang = p / n * Math.PI * 2 + t * 0.002 + region;
+      rad = 16 * cs; alpha = 0.75;
+    } else if (cr.action === "riot"){
+      ang = p / n * Math.PI * 2 + t * 0.05 + Math.sin(t * 0.11 + p) * 0.8;
+      rad = (11 + Math.abs(Math.sin(t * 0.07 + p * 2)) * 13) * cs;
+    } else if (cr.action === "parade"){
+      ang = t * 0.01 + region * 2;
+      rad = (9 + p * 4.5) * cs;
+    } else {
+      ang = p / n * Math.PI * 2 + t * 0.004 + region * 1.7 + Math.sin(t * 0.013 + p) * 0.4;
+      rad = (12 + (p % 3) * 4.5) * cs;
+    }
+    const dx = sx + Math.cos(ang) * rad;
+    const dy = sy + Math.sin(ang) * rad * 0.7;
+    octx.globalAlpha = baseA * alpha;
+    octx.fillStyle = "rgb(" + (col[0] | 0) + "," + (col[1] | 0) + "," + (col[2] | 0) + ")";
+    octx.beginPath(); octx.arc(dx, dy - 1.6 * cs, 1.5 * cs, 0, 7); octx.fill();
+    octx.strokeStyle = evening ? "rgba(220,210,186,0.9)" : "rgba(52,44,30,0.9)";
+    octx.lineWidth = 1;
+    octx.beginPath();
+    octx.moveTo(dx, dy - 0.6 * cs); octx.lineTo(dx, dy + 1.4 * cs);
+    octx.stroke();
+  }
+  octx.globalAlpha = baseA;
+}
+
+// S7.4: a layered portrait, drawn from the person's own numbers.
+function drawPortrait(cv, p){
+  const ctx = cv.getContext("2d");
+  const w = cv.width, h = cv.height;
+  ctx.clearRect(0, 0, w, h);
+  const rj = mulberry32(seed * 97 + p.id * 131 + p.people_id * 17);
+  ctx.fillStyle = "#d8cdb4"; ctx.fillRect(0, 0, w, h);
+  const bodyCol = p.role === 0 ? "#7a9b6d" : p.role === 2 ? "#8a8a92" : "#6d7f9b";
+  ctx.fillStyle = bodyCol;
+  ctx.fillRect(w * 0.25, h * 0.62, w * 0.5, h * 0.38);
+  const skin = ["#e0b490", "#c98d5f", "#a06a42", "#7c4d2c"][Math.floor(rj() * 4)];
+  ctx.fillStyle = skin;
+  ctx.beginPath(); ctx.arc(w / 2, h * 0.42, w * 0.22, 0, 7); ctx.fill();
+  ctx.fillStyle = ["#2c2018", "#4a3320", "#6e5230", "#8a8a8a"][Math.floor(rj() * 4)];
+  ctx.beginPath(); ctx.arc(w / 2, h * 0.36, w * 0.22, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = "#222";
+  ctx.beginPath(); ctx.arc(w * 0.44, h * 0.42, 1.6, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(w * 0.56, h * 0.42, 1.6, 0, 7); ctx.fill();
+  if (p.role === 2){
+    ctx.fillStyle = "rgba(230,230,230,0.7)";
+    ctx.beginPath(); ctx.arc(w / 2, h * 0.36, w * 0.22, Math.PI, 0); ctx.fill();
+  }
+  if (!p.alive){
+    ctx.fillStyle = "rgba(40,32,20,0.35)"; ctx.fillRect(0, 0, w, h);
+  }
+}
+
+let lastPersonKey = "";
+function renderPersonCard(){
+  let card = $("personCard");
+  if (!state || !state.person){
+    if (card) card.remove();
+    lastPersonKey = "";
+    return;
+  }
+  const p = state.person;
+  const key = p.id + ":" + p.alive + ":" + p.family.map(m => m.alive ? 1 : 0).join("");
+  if (!card){
+    card = document.createElement("div");
+    card.id = "personCard";
+    card.style.cssText = "position:fixed;right:12px;bottom:120px;width:250px;" +
+      "background:var(--panel);border:1px solid var(--line);border-radius:10px;" +
+      "padding:10px;z-index:55;font:12px Georgia,serif;color:var(--text);" +
+      "box-shadow:0 4px 18px rgba(0,0,0,.35)";
+    document.body.appendChild(card);
+  }
+  if (key === lastPersonKey) return;
+  lastPersonKey = key;
+  const role = ["child", "adult", "old"][p.role] || "adult";
+  card.innerHTML =
+    "<div style='display:flex;gap:8px;align-items:center'>" +
+    "<canvas id='personPortrait' width='72' height='72' " +
+    "style='border-radius:8px;background:var(--panel2)'></canvas>" +
+    "<div><b>" + escHtml(p.name) + "</b><br><span class='small'>" + role +
+    " &middot; born year " + p.birth_year +
+    (p.alive ? "" : " &middot; died year " + p.death_year) + "</span></div></div>" +
+    "<div class='small' style='margin:6px 0'>family of " + p.family.length +
+    " &middot; scars " + p.scars + " &middot; tragedies " + p.tragedies + "</div>" +
+    (p.memories.length ? "<div class='small'>remembers:<br>" +
+      p.memories.map(m => "&middot; " + escHtml(m)).join("<br>") + "</div>" : "") +
+    "<div class='small' style='margin-top:6px'>family:<br>" +
+    p.family.map(m => "&middot; " + escHtml(m.name) + " (" +
+      (["child", "adult", "old"][m.role] || "adult") +
+      (m.alive ? "" : " \u2020") + ")").join("<br>") + "</div>";
+  const pc = $("personPortrait");
+  if (pc) drawPortrait(pc, p);
+}
+
+// S7.5: a quiet drone, with an off switch.
+let soundOn = false, soundCtx = null, soundNodes = null;
+function soundStart(){
+  if (!soundCtx) soundCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (soundCtx.state === "suspended") soundCtx.resume();
+  if (soundNodes) return;
+  const g = soundCtx.createGain(); g.gain.value = 0;
+  g.connect(soundCtx.destination);
+  const o1 = soundCtx.createOscillator(); o1.type = "sine"; o1.frequency.value = 82;
+  const o2 = soundCtx.createOscillator(); o2.type = "sine"; o2.frequency.value = 123.5;
+  const o3 = soundCtx.createOscillator(); o3.type = "triangle"; o3.frequency.value = 164.8;
+  const g3 = soundCtx.createGain(); g3.gain.value = 0.25;
+  o1.connect(g); o2.connect(g); o3.connect(g3); g3.connect(g);
+  const lfo = soundCtx.createOscillator(); lfo.frequency.value = 0.05;
+  const lfoG = soundCtx.createGain(); lfoG.gain.value = 0.012;
+  lfo.connect(lfoG); lfoG.connect(g.gain);
+  o1.start(); o2.start(); o3.start(); lfo.start();
+  g.gain.setTargetAtTime(0.03, soundCtx.currentTime, 2);
+  soundNodes = { g, o1, o2, o3, lfo };
+}
+function soundStop(){
+  if (!soundNodes) return;
+  const nd = soundNodes; soundNodes = null;
+  nd.g.gain.setTargetAtTime(0, soundCtx.currentTime, 0.4);
+  setTimeout(() => {
+    try { nd.o1.stop(); nd.o2.stop(); nd.o3.stop(); nd.lfo.stop(); } catch (e) {}
+  }, 1000);
+}
+function soundPluck(){
+  if (!soundOn || !soundCtx) return;
+  const o = soundCtx.createOscillator(); o.type = "sine";
+  o.frequency.value = 520 + Math.random() * 200;
+  const g = soundCtx.createGain(); g.gain.value = 0.06;
+  o.connect(g); g.connect(soundCtx.destination);
+  g.gain.setTargetAtTime(0, soundCtx.currentTime + 0.02, 0.08);
+  o.start(); o.stop(soundCtx.currentTime + 0.4);
+}
+$("btnSound").onclick = () => {
+  soundOn = !soundOn;
+  $("btnSound").textContent = soundOn ? "sound: on" : "sound: off";
+  $("btnSound").classList.toggle("on", soundOn);
+  if (soundOn) soundStart(); else soundStop();
+  wake();
+};
 
 /* ---------- S5: your powers ---------- */
 let storyEvery = 60;                 // seconds between story polls (S5.4)
