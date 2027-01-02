@@ -11,10 +11,13 @@ use crate::leaders::{
     obedience, shift_trait, Leader, ORDER_MOVE, ORDER_PUNISH, ORDER_SHARE, ORDER_PERIOD,
     SUPPORT_RISE, TRAIT_CAUTIOUS, TRAIT_RUTHLESS,
 };
-use crate::memory::{Memories, Memory, MEM_STARVATION, MEM_DEATHS, MEM_PROTEST, MEM_MOVE};
+use crate::memory::{
+    Memories, Memory, MEM_DEATHS, MEM_MOVE, MEM_PLAGUE, MEM_PROTEST, MEM_STARVATION, MEM_WAR,
+};
 use crate::events::{
-    EventLog, EV_DEATH_SPIKE, EV_DISCOVERY, EV_FAMINE, EV_GROUP_DEATH, EV_LEADER_FALL,
-    EV_LEADER_RISE, EV_MERGE, EV_MIGRATION, EV_MOVE, EV_PEOPLE_JOIN, EV_PEOPLE_SPLIT, EV_PROTEST,
+    EventLog, EV_BREAKAWAY, EV_CONQUEST, EV_DEATH_SPIKE, EV_DISCOVERY, EV_FAMINE,
+    EV_GROUP_DEATH, EV_LEADER_FALL, EV_LEADER_RISE, EV_MERGE, EV_MIGRATION, EV_MOVE,
+    EV_PEOPLE_JOIN, EV_PEOPLE_SPLIT, EV_PLAGUE, EV_PROTEST, EV_REPORT, EV_UNION, EV_WAR,
     SQUASH_PERIOD_YEARS,
 };
 use crate::group::{merge_small, Group, Work};
@@ -22,7 +25,7 @@ use crate::knowledge;
 use crate::land::{generate, Kind, Region, REGIONS, WIDTH};
 use crate::names::tribe_name;
 use crate::people::Band;
-use crate::rng::draw;
+use crate::rng::{chance_count, draw};
 use crate::routes;
 use crate::weather::{local_wetness, next_wetness, season};
 
@@ -44,6 +47,16 @@ pub struct Ledger {
     pub good_start: [i64; goods::N],
     pub good_produced: [i64; goods::N],
     pub good_consumed: [i64; goods::N],
+}
+
+/// S3.8: a country is land under one leader: one people's leader rules
+/// every region it holds, and several peoples can live inside it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Country {
+    /// The capital region of the country.
+    pub capital: usize,
+    /// The people whose leader rules.
+    pub leader_people: usize,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -123,6 +136,17 @@ pub struct World {
     /// 200 years; windows are 10 years at most).
     famine_cache: Vec<(i64, i64)>,
     spike_cache: Vec<(i64, i64)>,
+    /// S3.7: the year each people stops fighting after a war, and the
+    /// debt its wars piled up. Saved and hashed.
+    pub war_cooldown: Vec<i64>,
+    pub war_debt: Vec<i64>,
+    /// S3.8: the countries, and which country holds each region
+    /// (-1 when no country holds it). Saved and hashed.
+    pub countries: Vec<Country>,
+    pub country_of: Vec<i64>,
+    /// S3.10: one flag per people: this people survived a plague and
+    /// is resistant for good. Saved and hashed.
+    pub plague_resistant: Vec<bool>,
     pub ledger: Ledger,
 }
 
@@ -311,6 +335,7 @@ impl World {
                         old: 9,
                         store: 2500,
                         hunger: 0,
+                        infected: false,
                     },
                     feelings: Feelings::default(),
                     recent_deaths: 0,
@@ -415,7 +440,12 @@ impl World {
             moves: Vec::new(),
             events: EventLog::new(),
             famine_cache: vec![(-1, i64::MIN); REGIONS],
-            spike_cache: vec![(-1, i64::MIN); REGIONS],
+            spike_cache: vec![-1; REGIONS].iter().map(|_| (-1, i64::MIN)).collect(),
+            war_cooldown: vec![0; homes.len()],
+            war_debt: vec![0; homes.len()],
+            countries: Vec::new(),
+            country_of: vec![-1; REGIONS],
+            plague_resistant: vec![false; homes.len()],
             ledger,
         }
     }
@@ -543,6 +573,10 @@ impl World {
             // minorities in mixed regions blend into the majority or
             // harden against it.
             self.peoples_beat();
+            // S3.10: plague breaks out in crowded hungry places, and
+            // S3.8: countries control, break away, union and govern.
+            self.disease_beat();
+            self.country_beat();
             // Every fifty years the old small events squash into yearly
             // totals, keeping every event a kept one points to.
             let y = self.year() as i64;
@@ -767,6 +801,11 @@ impl World {
         // along routes to places that lack it.
         if self.tick % 4 == 2 {
             self.trade_step();
+        }
+        // S3.7: once a month, the peoples sharing a region fight when
+        // one is clearly stronger than the other.
+        if self.tick % 8 == 1 {
+            self.war_step();
         }
         // Every thirteenth week the leaders rise, fall and give orders.
         if self.tick % ORDER_PERIOD == 0 {
@@ -1121,6 +1160,9 @@ impl World {
             // meet others by sharing regions, like everyone else.
             self.home_contact.push(0);
             self.leaders.push(None);
+            self.war_cooldown.push(0);
+            self.war_debt.push(0);
+            self.plague_resistant.push(false);
             self.groups[gi].people_id = t;
             self.groups[gi].apart_years = 0;
             self.events.record(
@@ -1233,6 +1275,580 @@ impl World {
         }
         if changed {
             self.groups.sort();
+        }
+    }
+
+    /// S3.11: the survey table of one world: population, countries,
+    /// the largest country in regions, wars and collapses.
+    pub fn survey_stats(&self) -> (i64, usize, i64, usize, usize) {
+        let population = self.people();
+        let countries = self.countries.len();
+        let mut largest = 0i64;
+        for ci in 0..self.countries.len() {
+            let n = (0..REGIONS)
+                .filter(|&r| self.country_of[r] == ci as i64)
+                .count() as i64;
+            if n > largest {
+                largest = n;
+            }
+        }
+        let wars = self.events.events.iter().filter(|e| e.kind == EV_WAR).count();
+        let collapses = self
+            .events
+            .events
+            .iter()
+            .filter(|e| e.kind == EV_BREAKAWAY)
+            .count();
+        (population, countries, largest, wars, collapses)
+    }
+
+    /// S3.7: war. Once a month, the two strongest peoples that share
+    /// a region fight when one is clearly stronger than the other. The
+    /// strength of a people is its soldiers times its morale times its
+    /// knowledge, and the land decides how hard the defence strikes. An
+    /// army needs food for the road from home. Wars end through hunger,
+    /// losses, debt or a changed mind; the event log and the memories
+    /// say who did what to whom.
+    pub fn war_step(&mut self) {
+        const RATIO_NUM: i64 = 3; // the attacker needs one and a half times
+        const RATIO_DEN: i64 = 2;
+        const LOSS_DIV: i64 = 8;
+        const DEBT_MONTH: i64 = 50;
+        const DEBT_LIMIT: i64 = 2000;
+        const COOLDOWN_YEARS: i64 = 10;
+        const MIN_ADULTS: i64 = 20;
+        const MARCH_MULT: i64 = 2;
+
+        let year = self.year() as i64;
+        // Who is where: per region, one entry per people with the
+        // adults and stores its groups hold there.
+        let mut by_rp: Vec<Vec<(usize, i64, i64)>> = vec![Vec::new(); REGIONS];
+        for g in self.groups.iter() {
+            match by_rp[g.region].iter_mut().find(|e| e.0 == g.people_id) {
+                Some(e) => {
+                    e.1 += g.band.adults;
+                    e.2 += g.band.store;
+                }
+                None => by_rp[g.region].push((g.people_id, g.band.adults, g.band.store)),
+            }
+        }
+        for region in 0..REGIONS {
+            let mut entries = std::mem::take(&mut by_rp[region]);
+            if entries.len() < 2 {
+                by_rp[region] = entries;
+                continue;
+            }
+            // Strength: soldiers x morale x knowledge, and the terrain
+            // of the land for the defence. Morale is 500 plus courage;
+            // knowledge is 1000 plus 25 per discovery the people made.
+            let made_count = |pp: usize| self.made[pp].iter().filter(|&&m| m).count() as i64;
+            let strength = |pp: usize, adults: i64, attacker: bool| -> i64 {
+                let morale = 500 + self.dials[pp].values()[7];
+                let knowledge = 1000 + 25 * made_count(pp);
+                let terrain = match (self.land[region].kind, attacker) {
+                    (Kind::Mountain, false) => 1500,
+                    (Kind::Mountain, true) => 1200,
+                    (Kind::Forest, false) => 1250,
+                    (Kind::Forest, true) => 1100,
+                    (Kind::Desert, false) => 1100,
+                    _ => 1000,
+                };
+                adults * morale * knowledge / 1000 * terrain / 1000
+            };
+            entries.sort_by(|a, b| {
+                let sa = strength(a.0, a.1, true);
+                let sb = strength(b.0, b.1, true);
+                sb.cmp(&sa).then(a.0.cmp(&b.0))
+            });
+            let (atk, adults_a, store_a) = entries[0];
+            let (def, adults_d, store_d) = entries[1];
+            // Cooldown: these peoples fought recently.
+            if self.war_cooldown[atk] > year || self.war_cooldown[def] > year {
+                by_rp[region] = entries;
+                continue;
+            }
+            // A changed mind: the defender is too afraid to fight.
+            if self.dials[def].values()[7] < 300 {
+                by_rp[region] = entries;
+                continue;
+            }
+            let sa = strength(atk, adults_a, true);
+            let sd = strength(def, adults_d, false);
+            if sa * RATIO_DEN < sd * RATIO_NUM {
+                by_rp[region] = entries;
+                continue;
+            }
+            // Armies need food along the route from home.
+            let home = self.homes()[atk];
+            let cost = self.routes[home * REGIONS + region];
+            if cost > 0 && store_a < cost * MARCH_MULT * adults_a / 100 {
+                by_rp[region] = entries;
+                continue;
+            }
+            // The battle: both sides lose soldiers in proportion to
+            // the other's strength; the stronger side loses less.
+            let total = sa + sd;
+            let loss_a = adults_a * sd / total / LOSS_DIV;
+            let loss_d = adults_d * sa / total / LOSS_DIV;
+            self.war_losses(region, atk, loss_a);
+            self.war_losses(region, def, loss_d);
+            // The loot goes to the stronger side.
+            if sa >= sd {
+                self.war_loot(region, def, atk, store_d / 4);
+            } else {
+                self.war_loot(region, atk, def, store_a / 4);
+            }
+            // The war ends through hunger, losses, debt or a changed
+            // mind; the two peoples keep away for ten years.
+            let ends = store_a < 100
+                || store_d < 100
+                || adults_a - loss_a < MIN_ADULTS
+                || adults_d - loss_d < MIN_ADULTS
+                || self.war_debt[atk] + DEBT_MONTH > DEBT_LIMIT
+                || self.war_debt[def] + DEBT_MONTH > DEBT_LIMIT;
+            self.war_debt[atk] += DEBT_MONTH;
+            self.war_debt[def] += DEBT_MONTH;
+            if ends {
+                self.war_cooldown[atk] = year + COOLDOWN_YEARS;
+                self.war_cooldown[def] = year + COOLDOWN_YEARS;
+                // Conquest: an exhausted defender loses the region.
+                if adults_d - loss_d < MIN_ADULTS {
+                    self.conquer_region(region, atk);
+                }
+            }
+            // Remember who did what to whom: the event log says the
+            // attacker, and the memories of the defender name him too.
+            let losses = loss_a + loss_d;
+            self.events.record(year, region as i64, EV_WAR, losses, atk as i64);
+            for gi in 0..self.groups.len() {
+                let g = &mut self.groups[gi];
+                if g.region == region && g.people_id == def {
+                    let mut m = Memory::new(MEM_WAR, year, losses.clamp(1, 1000));
+                    m.who = if self.leaders[atk].is_some() {
+                        atk as i64 + 1
+                    } else {
+                        0
+                    };
+                    g.memories.remember(m);
+                }
+            }
+            by_rp[region] = entries;
+        }
+    }
+
+    /// Share `loss` soldiers across the groups of one people in one
+    /// region, and count the deaths in the ledger.
+    fn war_losses(&mut self, region: usize, people: usize, loss: i64) {
+        let held: i64 = self
+            .groups
+            .iter()
+            .filter(|g| g.region == region && g.people_id == people)
+            .map(|g| g.band.adults)
+            .sum();
+        if held <= 0 || loss <= 0 {
+            return;
+        }
+        let mut left = loss.min(held);
+        let mut given = 0i64;
+        for gi in 0..self.groups.len() {
+            if left <= 0 {
+                break;
+            }
+            let g = &mut self.groups[gi];
+            if g.region != region || g.people_id != people {
+                continue;
+            }
+            let share = left * g.band.adults / held;
+            let take = share.min(g.band.adults).min(left);
+            g.band.adults -= take;
+            left -= take;
+            given += take;
+        }
+        self.ledger.deaths += given;
+    }
+
+    /// Move `amt` food from the groups of one people in one region to
+    /// the groups of another, in proportion to their adults. The food
+    /// total never changes.
+    fn war_loot(&mut self, region: usize, from: usize, to: usize, amt: i64) {
+        let held: i64 = self
+            .groups
+            .iter()
+            .filter(|g| g.region == region && g.people_id == from)
+            .map(|g| g.band.store)
+            .sum();
+        let amt = amt.min(held);
+        if amt <= 0 {
+            return;
+        }
+        let mut left = amt;
+        for gi in 0..self.groups.len() {
+            if left <= 0 {
+                break;
+            }
+            let g = &mut self.groups[gi];
+            if g.region != region || g.people_id != from {
+                continue;
+            }
+            let take = left.min(g.band.store);
+            g.band.store -= take;
+            left -= take;
+        }
+        let need: i64 = self
+            .groups
+            .iter()
+            .filter(|g| g.region == region && g.people_id == to)
+            .map(|g| g.band.adults)
+            .sum();
+        if need <= 0 {
+            return;
+        }
+        let mut given = 0i64;
+        let mut last: Option<usize> = None;
+        for gi in 0..self.groups.len() {
+            let g = &mut self.groups[gi];
+            if g.region != region || g.people_id != to {
+                continue;
+            }
+            let share = amt * g.band.adults / need;
+            g.band.store += share;
+            given += share;
+            last = Some(gi);
+        }
+        if let Some(gi) = last {
+            self.groups[gi].band.store += amt - given;
+        }
+    }
+
+    /// S3.8: conquest. The war region comes under the attacker's
+    /// people: their leader rules it, joining or founding a country.
+    fn conquer_region(&mut self, region: usize, attacker: usize) {
+        let year = self.year() as i64;
+        let existing = self
+            .countries
+            .iter()
+            .position(|c| c.leader_people == attacker);
+        match existing {
+            Some(ci) => self.country_of[region] = ci as i64,
+            None => {
+                let home = self.homes()[attacker];
+                self.countries.push(Country {
+                    capital: home,
+                    leader_people: attacker,
+                });
+                self.country_of[region] = (self.countries.len() - 1) as i64;
+            }
+        }
+        self.events.record(year, region as i64, EV_CONQUEST, attacker as i64, -1);
+    }
+
+    /// S3.8: countries. Control falls with travel time from the
+    /// capital: a far region that goes hungry breaks away. Far
+    /// regions are run by governors, who send reports that are late
+    /// or false, take a share of the store, and rebel when
+    /// mistreated. Neighbouring countries merge under the bigger.
+    pub fn country_beat(&mut self) {
+        const CONTROL_PER_COST: i64 = 16;
+        const BREAKAWAY_AT: i64 = 600;
+        const GOVERN_AT: i64 = 800;
+        const REBEL_HUNGER: i64 = 300;
+        const UNION_COST: i64 = 8;
+
+        let year = self.year() as i64;
+        // 1. Breakaway: far hungry regions leave their country.
+        let mut breakaways: Vec<(usize, usize)> = Vec::new();
+        for ci in 0..self.countries.len() {
+            let cap = self.countries[ci].capital;
+            for region in 0..REGIONS {
+                if self.country_of[region] != ci as i64 || region == cap {
+                    continue;
+                }
+                let cost = self.routes[cap * REGIONS + region];
+                let control = if cost < 0 {
+                    0
+                } else {
+                    (1000 - CONTROL_PER_COST * cost).clamp(0, 1000)
+                };
+                if control >= BREAKAWAY_AT {
+                    continue;
+                }
+                let hungry = self
+                    .groups
+                    .iter()
+                    .any(|g| g.region == region && g.band.hunger > REBEL_HUNGER);
+                if hungry {
+                    breakaways.push((ci, region));
+                }
+            }
+        }
+        for &(ci, region) in &breakaways {
+            self.country_of[region] = -1;
+            self.events.record(year, region as i64, EV_BREAKAWAY, ci as i64, -1);
+        }
+        // 2. Union: neighbouring countries merge under the bigger.
+        let mut merged: Vec<bool> = vec![false; self.countries.len()];
+        for ci in 0..self.countries.len() {
+            if merged[ci] {
+                continue;
+            }
+            for cj in (ci + 1)..self.countries.len() {
+                if merged[cj] {
+                    continue;
+                }
+                let mut near = false;
+                for ra in 0..REGIONS {
+                    if self.country_of[ra] != ci as i64 {
+                        continue;
+                    }
+                    for rb in 0..REGIONS {
+                        if self.country_of[rb] != cj as i64 {
+                            continue;
+                        }
+                        let cost = self.routes[ra * REGIONS + rb];
+                        if cost >= 0 && cost <= UNION_COST {
+                            near = true;
+                            break;
+                        }
+                    }
+                    if near {
+                        break;
+                    }
+                }
+                if !near {
+                    continue;
+                }
+                let size_a = (0..REGIONS)
+                    .filter(|&r| self.country_of[r] == ci as i64)
+                    .count();
+                let size_b = (0..REGIONS)
+                    .filter(|&r| self.country_of[r] == cj as i64)
+                    .count();
+                let (big, small) = if size_a >= size_b { (ci, cj) } else { (cj, ci) };
+                for r in 0..REGIONS {
+                    if self.country_of[r] == small as i64 {
+                        self.country_of[r] = big as i64;
+                    }
+                }
+                merged[small] = true;
+                self.events.record(
+                    year,
+                    self.countries[small].capital as i64,
+                    EV_UNION,
+                    size_b as i64,
+                    big as i64,
+                );
+            }
+        }
+        // 3. Dissolve the countries that lost every region, and
+        // renumber what stands.
+        let alive: Vec<bool> = (0..self.countries.len())
+            .map(|ci| {
+                !merged[ci]
+                    && (0..REGIONS).any(|r| self.country_of[r] == ci as i64)
+            })
+            .collect();
+        for ci in 0..self.countries.len() {
+            if !alive[ci] && !merged[ci] {
+                self.events.record(
+                    year,
+                    self.countries[ci].capital as i64,
+                    EV_BREAKAWAY,
+                    0,
+                    -1,
+                );
+            }
+        }
+        let mut new_ids: Vec<i64> = vec![-1; self.countries.len()];
+        let mut kept: Vec<Country> = Vec::new();
+        for ci in 0..self.countries.len() {
+            if alive[ci] {
+                new_ids[ci] = kept.len() as i64;
+                kept.push(self.countries[ci].clone());
+            }
+        }
+        self.countries = kept;
+        for region in 0..REGIONS {
+            let c = self.country_of[region];
+            self.country_of[region] = if c < 0 { -1 } else { new_ids[c as usize] };
+        }
+        // 4. Governors: far regions send reports, steal, and rebel.
+        for ci in 0..self.countries.len() {
+            let cap = self.countries[ci].capital;
+            for region in 0..REGIONS {
+                if self.country_of[region] != ci as i64 || region == cap {
+                    continue;
+                }
+                let cost = self.routes[cap * REGIONS + region];
+                let control = if cost < 0 {
+                    0
+                } else {
+                    (1000 - CONTROL_PER_COST * cost).clamp(0, 1000)
+                };
+                if control >= GOVERN_AT {
+                    continue;
+                }
+                // The governor is the largest group of the region.
+                let gov = match self
+                    .groups
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, g)| g.region == region)
+                    .max_by_key(|(_, g)| g.band.people())
+                {
+                    Some((gi, _)) => gi,
+                    None => continue,
+                };
+                let gov_people = self.groups[gov].people_id;
+                let true_size: i64 = self
+                    .groups
+                    .iter()
+                    .filter(|g| g.region == region)
+                    .map(|g| g.band.people())
+                    .sum();
+                // The report is late, and it may be false.
+                let late = draw(self.seed, 61, self.tick, region as u64) % 4;
+                let lie = (draw(self.seed, 62, self.tick, region as u64) % 1000) as i64;
+                let reported = true_size * (600 + lie * 8 / 10) / 1000;
+                // A late report may not push the log backwards: it
+                // stands at the year of the last event at worst.
+                let report_year = (year - late as i64)
+                    .max(0)
+                    .max(self.events.events.last().map_or(0, |e| e.year));
+                self.events.record(
+                    report_year,
+                    region as i64,
+                    EV_REPORT,
+                    reported,
+                    gov_people as i64,
+                );
+                // The governor steals a share of the region's food.
+                let total_store: i64 = self
+                    .groups
+                    .iter()
+                    .filter(|g| g.region == region)
+                    .map(|g| g.band.store)
+                    .sum();
+                let steal = total_store / 10;
+                if steal > 0 {
+                    let giver = self
+                        .groups
+                        .iter()
+                        .enumerate()
+                        .filter(|(gi, g)| g.region == region && *gi != gov)
+                        .max_by_key(|(_, g)| g.band.store);
+                    if let Some((gi, _)) = giver {
+                        let take = steal.min(self.groups[gi].band.store);
+                        self.groups[gi].band.store -= take;
+                        self.groups[gov].band.store += take;
+                    }
+                }
+            }
+        }
+    }
+
+    /// S3.10: disease. Plague breaks out in crowded hungry places,
+    /// spreads along routes to the regions nearby, and spares the
+    /// guarded: a people that made medicine, or that shares its food
+    /// well, loses fewer. The survivors become resistant for good.
+    pub fn disease_beat(&mut self) {
+        const CROWD: i64 = 300;
+        const SPREAD_COST: i64 = 4;
+        const RISK: i64 = 150;
+        const MEDICINE: usize = 35; // discoveries.txt: medicine.
+
+        let year = self.year() as i64;
+        // 1. Outbreaks: crowded hungry regions, one region in eight.
+        let mut outbreaks: Vec<usize> = Vec::new();
+        for region in 0..REGIONS {
+            let crowd: i64 = self
+                .groups
+                .iter()
+                .filter(|g| g.region == region)
+                .map(|g| g.band.people())
+                .sum();
+            if crowd < CROWD {
+                continue;
+            }
+            let hungry = self
+                .groups
+                .iter()
+                .any(|g| g.region == region && g.band.hunger > 200);
+            if !hungry {
+                continue;
+            }
+            if draw(self.seed, 60, self.tick, region as u64) % 8 == 0 {
+                outbreaks.push(region);
+            }
+        }
+        // 2. Infection: the outbreak hits every group whose people is
+        // not resistant, and spreads along the cheap routes.
+        for &region in &outbreaks {
+            for gi in 0..self.groups.len() {
+                let g = &mut self.groups[gi];
+                if g.region == region && !self.plague_resistant[g.people_id] {
+                    g.band.infected = true;
+                }
+            }
+            for other in 0..REGIONS {
+                if other == region {
+                    continue;
+                }
+                let cost = self.routes[region * REGIONS + other];
+                if cost < 0 || cost > SPREAD_COST {
+                    continue;
+                }
+                for gi in 0..self.groups.len() {
+                    let g = &mut self.groups[gi];
+                    if g.region != other || self.plague_resistant[g.people_id] {
+                        continue;
+                    }
+                    if draw(
+                        self.seed,
+                        61,
+                        self.tick,
+                        (other * REGIONS + gi) as u64,
+                    )
+                    % 2
+                        == 0
+                    {
+                        g.band.infected = true;
+                    }
+                }
+            }
+            self.events.record(year, region as i64, EV_PLAGUE, 0, -1);
+        }
+        // 3. The plague runs its course: the infected lose adults,
+        // less when their people made medicine or shares its food,
+        // and the survivors become resistant.
+        for gi in 0..self.groups.len() {
+            let g = &mut self.groups[gi];
+            if !g.band.infected {
+                continue;
+            }
+            let mut risk = RISK;
+            if self.made[g.people_id][MEDICINE] {
+                risk /= 2;
+            }
+            if self.dials[g.people_id].values()[6] > 500 {
+                risk /= 2;
+            }
+            let dead = chance_count(
+                g.band.adults,
+                risk * 1000,
+                draw(self.seed, 63, self.tick, gi as u64),
+            );
+            g.band.adults -= dead;
+            g.band.infected = false;
+            if dead > 0 {
+                self.ledger.deaths += dead;
+                let mut m = Memory::new(MEM_PLAGUE, year, dead.clamp(1, 1000));
+                m.who = 0;
+                g.memories.remember(m);
+            }
+            // The survivors become resistant for good.
+            if g.band.adults > 0 {
+                self.plague_resistant[g.people_id] = true;
+            }
         }
     }
 
@@ -1440,6 +2056,7 @@ impl World {
                 old: self.groups[gi].band.old / share,
                 store: self.groups[gi].band.store / share,
                 hunger: self.groups[gi].band.hunger,
+                infected: false,
             };
             // g. take them out of the real group.
             self.groups[gi].band.children -= movers.children;
@@ -1882,6 +2499,7 @@ impl World {
                 b.old,
                 b.store,
                 b.hunger,
+                b.infected as i64,
                 f.hunger,
                 f.fear,
                 f.anger,
@@ -2012,6 +2630,24 @@ impl World {
         for i in 0..REGIONS {
             h = draw(h, self.wear[i] as u64, i as u64, 49);
             h = draw(h, self.cleared[i] as u64, i as u64, 50);
+        }
+        // S3.7: war cooldowns and debts are part of the history.
+        for t in 0..self.war_cooldown.len() {
+            h = draw(h, self.war_cooldown[t] as u64, t as u64, 51);
+            h = draw(h, self.war_debt[t] as u64, t as u64, 52);
+        }
+        // S3.8: countries and their regions are part of the history.
+        h = draw(h, self.countries.len() as u64, 0, 53);
+        for (ci, c) in self.countries.iter().enumerate() {
+            h = draw(h, c.capital as u64, ci as u64, 53);
+            h = draw(h, c.leader_people as u64, ci as u64, 54);
+        }
+        for i in 0..REGIONS {
+            h = draw(h, self.country_of[i] as u64, i as u64, 55);
+        }
+        // S3.10: plague resistance is part of the history.
+        for t in 0..self.plague_resistant.len() {
+            h = draw(h, self.plague_resistant[t] as u64, t as u64, 56);
         }
         h
     }

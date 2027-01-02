@@ -16,6 +16,15 @@ pub const EV_LEADER_FALL: i64 = 9;
 pub const EV_DISCOVERY: i64 = 10;
 pub const EV_PEOPLE_SPLIT: i64 = 11;
 pub const EV_PEOPLE_JOIN: i64 = 12;
+// S3.7: war.
+pub const EV_WAR: i64 = 13;
+// S3.8: countries.
+pub const EV_CONQUEST: i64 = 14;
+pub const EV_UNION: i64 = 15;
+pub const EV_BREAKAWAY: i64 = 16;
+pub const EV_REPORT: i64 = 17;
+// S3.10: disease.
+pub const EV_PLAGUE: i64 = 18;
 
 /// A year total has no single place.
 pub const PLACE_TOTAL: i64 = -1;

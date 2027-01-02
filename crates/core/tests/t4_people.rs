@@ -1,5 +1,5 @@
 use nexterra_core::people::Band;
-fn band(store: i64) -> Band { Band { children: 40, adults: 60, old: 10, store, hunger: 0 } }
+fn band(store: i64) -> Band { Band { children: 40, adults: 60, old: 10, store, hunger: 0, infected: false } }
 #[test]
 fn need_counts_each_age() {
     assert_eq!(band(0).people(), 110);

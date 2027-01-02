@@ -8,7 +8,7 @@ use nexterra_core::people::Band;
 use nexterra_core::world::{World, MAX_GROUPS};
 
 fn band(children: i64) -> Band {
-    Band { children, adults: 0, old: 0, store: 100, hunger: 0 }
+    Band { children, adults: 0, old: 0, store: 100, hunger: 0, infected: false }
 }
 
 fn group(region: usize, work: Work, children: i64) -> Group {

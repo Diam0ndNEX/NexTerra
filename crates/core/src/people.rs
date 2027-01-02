@@ -9,6 +9,9 @@ pub struct Band {
     pub old: i64,
     pub store: i64,
     pub hunger: i64,
+    /// S3.10: this band carries the plague this year. The survivors
+    /// of a plague year make their people resistant for good.
+    pub infected: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]

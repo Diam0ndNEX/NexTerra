@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::actions::{Action, Choice};
 use crate::dials::Dials;
-use crate::events::{Event, EventLog};
+use crate::events::{Event, EventLog, EV_REPORT, EV_UNION, EV_WAR};
 use crate::feelings::Feelings;
 use crate::group::{Group, Work};
 use crate::land::REGIONS;
@@ -20,7 +20,7 @@ use crate::knowledge;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 14";
+pub const HEADER: &str = "nexterra 15";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -72,7 +72,8 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
         let f = &g.feelings;
         let ep = g.learning.episode;
         out.push_str(&format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}
+",
             g.region,
             g.people_id,
             g.work.code(),
@@ -98,6 +99,7 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
             ep.map(|e| e.start_hunger).unwrap_or(0),
             g.apart_years,
             g.blend_years,
+            b.infected as i64,
         ));
     }
     for i in 0..REGIONS {
@@ -216,6 +218,29 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     }
     // The event log: the next permanent id, then one line per event with
     // its cause. A year total has place -1.
+    // S3.7: war cooldowns and debts, one line per people.
+    out.push_str(&format!("{}\n", w.war_cooldown.len()));
+    for v in &w.war_cooldown {
+        out.push_str(&format!("{}\n", v));
+    }
+    out.push_str(&format!("{}\n", w.war_debt.len()));
+    for v in &w.war_debt {
+        out.push_str(&format!("{}\n", v));
+    }
+    // S3.8: the countries and which country holds each region.
+    out.push_str(&format!("{}\n", w.countries.len()));
+    for c in &w.countries {
+        out.push_str(&format!("{} {}\n", c.capital, c.leader_people));
+    }
+    out.push_str(&format!("{}\n", w.country_of.len()));
+    for v in &w.country_of {
+        out.push_str(&format!("{}\n", v));
+    }
+    // S3.10: plague resistance, one line per people.
+    out.push_str(&format!("{}\n", w.plague_resistant.len()));
+    for v in &w.plague_resistant {
+        out.push_str(&format!("{}\n", *v as i64));
+    }
     out.push_str(&format!("{}\n", w.events.next_id));
     for e in &w.events.events {
         out.push_str(&format!(
@@ -266,7 +291,7 @@ pub fn load(path: &Path) -> io::Result<World> {
     let n_groups = cols(lines.next(), 1)?[0].parse::<usize>().map_err(|_| invalid())?;
     let mut groups = Vec::with_capacity(n_groups);
     for _ in 0..n_groups {
-        let c = cols(lines.next(), 25)?;
+        let c = cols(lines.next(), 26)?;
         let action = Action::from_code(parse_i64(c[14])?).ok_or_else(invalid)?;
         let reason = parse_i64(c[15])?;
         let reason_value = parse_i64(c[16])?;
@@ -303,6 +328,9 @@ pub fn load(path: &Path) -> io::Result<World> {
         if apart_years < 0 || apart_years > 1000 || blend_years < 0 || blend_years > 1000 {
             return Err(invalid());
         }
+        if c[25] != "0" && c[25] != "1" {
+            return Err(invalid());
+        }
         groups.push(Group {
             region: c[0].parse::<usize>().map_err(|_| invalid())?,
             people_id: c[1].parse::<usize>().map_err(|_| invalid())?,
@@ -313,6 +341,7 @@ pub fn load(path: &Path) -> io::Result<World> {
                 old: parse_i64(c[5])?,
                 store: parse_i64(c[6])?,
                 hunger: parse_i64(c[7])?,
+                infected: c[25] == "1",
             },
             feelings: Feelings {
                 hunger: parse_i64(c[8])?,
@@ -484,8 +513,10 @@ pub fn load(path: &Path) -> io::Result<World> {
                 strength: parse_i64(c[2])?,
                 who: parse_i64(c[3])?,
             };
+            // Kinds run to MEM_PLAGUE (6): war and plague memories
+            // stand beside the four original ones.
             if m.kind < 1
-                || m.kind > 4
+                || m.kind > 6
                 || m.year < 0
                 || m.strength < 1
                 || m.strength > 1000
@@ -608,6 +639,77 @@ pub fn load(path: &Path) -> io::Result<World> {
     for t in 0..n_peoples {
         w.boats[t] = w.made[t][knowledge::BOATS];
     }
+    // S3.7: war cooldowns and debts.
+    let war_n = parse_i64(cols(lines.next(), 1)?[0])?;
+    if war_n < 0 || war_n as usize > 4096 {
+        return Err(invalid());
+    }
+    let mut war_cooldown: Vec<i64> = Vec::new();
+    for _ in 0..war_n {
+        war_cooldown.push(parse_i64(cols(lines.next(), 1)?[0])?);
+    }
+    let debt_n = parse_i64(cols(lines.next(), 1)?[0])?;
+    if debt_n < 0 || debt_n as usize > 4096 {
+        return Err(invalid());
+    }
+    let mut war_debt: Vec<i64> = Vec::new();
+    for _ in 0..debt_n {
+        war_debt.push(parse_i64(cols(lines.next(), 1)?[0])?);
+    }
+    while war_cooldown.len() < n_peoples {
+        war_cooldown.push(0);
+    }
+    while war_debt.len() < n_peoples {
+        war_debt.push(0);
+    }
+    w.war_cooldown = war_cooldown;
+    w.war_debt = war_debt;
+    // S3.8: countries and the regions they hold.
+    let country_n = parse_i64(cols(lines.next(), 1)?[0])?;
+    if country_n < 0 || country_n as usize > REGIONS {
+        return Err(invalid());
+    }
+    let mut countries: Vec<crate::world::Country> = Vec::new();
+    for _ in 0..country_n {
+        let c = cols(lines.next(), 2)?;
+        let capital = c[0].parse::<usize>().map_err(|_| invalid())?;
+        let leader_people = c[1].parse::<usize>().map_err(|_| invalid())?;
+        if capital >= REGIONS || leader_people >= n_peoples {
+            return Err(invalid());
+        }
+        countries.push(crate::world::Country { capital, leader_people });
+    }
+    let coff_n = parse_i64(cols(lines.next(), 1)?[0])?;
+    if coff_n != REGIONS as i64 {
+        return Err(invalid());
+    }
+    let mut country_of: Vec<i64> = Vec::new();
+    for _ in 0..coff_n {
+        let v = parse_i64(cols(lines.next(), 1)?[0])?;
+        if v < -1 || (v >= 0 && v as usize >= countries.len()) {
+            return Err(invalid());
+        }
+        country_of.push(v);
+    }
+    w.countries = countries;
+    w.country_of = country_of;
+    // S3.10: plague resistance.
+    let plague_n = parse_i64(cols(lines.next(), 1)?[0])?;
+    if plague_n < 0 || plague_n as usize > 4096 {
+        return Err(invalid());
+    }
+    let mut plague_resistant: Vec<bool> = Vec::new();
+    for _ in 0..plague_n {
+        let v = parse_i64(cols(lines.next(), 1)?[0])?;
+        if v != 0 && v != 1 {
+            return Err(invalid());
+        }
+        plague_resistant.push(v == 1);
+    }
+    while plague_resistant.len() < n_peoples {
+        plague_resistant.push(false);
+    }
+    w.plague_resistant = plague_resistant;
     // The event log: the next permanent id, then one line per event.
     let next_id = parse_i64(cols(lines.next(), 1)?[0])?;
     if next_id < 0 {
@@ -632,16 +734,31 @@ pub fn load(path: &Path) -> io::Result<World> {
         };
         if e.id < 0
             || e.year < 0
-            || e.year < prev_year
             || e.place < -1
             || (e.place != -1 && e.place >= REGIONS as i64)
             || e.kind < 1
-            || e.kind > 12
+            || e.kind > 18
             || e.size < 0
             || e.cause < -1
-            || (e.cause >= 0 && e.cause >= e.id)
+            // A war names its attacker, a report names its governor,
+            // a union names the bigger country: those causes are people
+            // and country indices, not event ids, so the id bound does
+            // not apply to them.
+            || (e.cause >= 0
+                && e.cause >= e.id
+                && e.kind != EV_WAR
+                && e.kind != EV_REPORT
+                && e.kind != EV_UNION)
         {
             return Err(invalid());
+        }
+        // A governor's report may carry an old year: it was late. The
+        // rest of the log never goes backwards.
+        if e.kind != EV_REPORT {
+            if e.year < prev_year {
+                return Err(invalid());
+            }
+            prev_year = e.year;
         }
         // Ids are permanent, not ordered in the file: a squashed total
         // carries a fresh high id into an old year.

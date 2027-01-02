@@ -16,6 +16,10 @@ pub const MEM_STARVATION: i64 = 1;
 pub const MEM_DEATHS: i64 = 2;
 pub const MEM_PROTEST: i64 = 3;
 pub const MEM_MOVE: i64 = 4;
+// S3.7: war — who attacked whom.
+pub const MEM_WAR: i64 = 5;
+// S3.10: plague.
+pub const MEM_PLAGUE: i64 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Memory {
