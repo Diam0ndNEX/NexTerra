@@ -21,6 +21,8 @@ const VIEWER_HTML: &str = include_str!("../../../viewer/index.html");
 pub struct Control {
     pub paused: bool,
     pub speed: i64,
+    /// S4.10: the year of the newest autosave, for the page to show.
+    pub autosaved_year: i64,
 }
 
 /// One group, as the page sees it.
@@ -36,6 +38,8 @@ pub struct GroupSnap {
     pub choice_action: i64,
     pub choice_reason: i64,
     pub choice_reason_value: i64,
+    /// S4.6/S4.10: this group is sick with the plague this year.
+    pub infected: bool,
 }
 
 /// One leader, as the page sees it.
@@ -72,6 +76,22 @@ pub struct Snapshot {
     pub leaders: Vec<LeaderSnap>,
     pub events: Vec<EventSnap>,
     pub ledger: [i64; 7],
+    /// S4.3: which country owns each region (-1 = no country).
+    pub country_of: Vec<i64>,
+    /// S4.5/S4.8: each country as [capital, leader people].
+    pub countries: Vec<[i64; 2]>,
+    /// S4.9: wild food left in each region.
+    pub wild: Vec<i64>,
+    /// S4.9: cleared forest and farmland per region.
+    pub cleared: Vec<bool>,
+    pub farmed: Vec<bool>,
+    pub wear: Vec<i64>,
+    /// S4.5: the people names, for country and leader labels.
+    pub names: Vec<String>,
+    /// S3.10: peoples that survived a plague year.
+    pub resistant: Vec<bool>,
+    /// S4.10: the year of the newest autosave (0 = never).
+    pub autosaved_year: i64,
 }
 
 /// The newest events the page keeps: twenty.
@@ -98,6 +118,7 @@ pub fn snapshot(w: &World) -> Snapshot {
             choice_action: g.choice.action.code(),
             choice_reason: g.choice.reason,
             choice_reason_value: g.choice.reason_value,
+            infected: g.band.infected,
         });
     }
     let mut dials = Vec::with_capacity(w.dials.len());
@@ -167,6 +188,19 @@ pub fn snapshot(w: &World) -> Snapshot {
             w.ledger.eaten,
             w.ledger.spoiled,
         ],
+        country_of: w.country_of.clone(),
+        countries: w
+            .countries
+            .iter()
+            .map(|c| [c.capital as i64, c.leader_people as i64])
+            .collect(),
+        wild: w.wild.clone(),
+        cleared: w.cleared.clone(),
+        farmed: w.farmed.clone(),
+        wear: w.wear.clone(),
+        names: w.names.clone(),
+        resistant: w.plague_resistant.clone(),
+        autosaved_year: 0,
     }
 }
 
@@ -233,8 +267,8 @@ pub fn json_state(s: &Snapshot) -> String {
             out.push_str(&f.to_string());
         }
         out.push_str(&format!(
-            "],\"choice\":{{\"action\":{},\"reason\":{},\"reason_value\":{}}}}}",
-            g.choice_action, g.choice_reason, g.choice_reason_value
+            "],\"choice\":{{\"action\":{},\"reason\":{},\"reason_value\":{},\"infected\":{}}}}}",
+            g.choice_action, g.choice_reason, g.choice_reason_value, g.infected as i64
         ));
     }
     out.push_str("],\"dials\":[");
@@ -280,7 +314,7 @@ pub fn json_state(s: &Snapshot) -> String {
             }
             out.push_str(&t.to_string());
         }
-        out.push_str("]}}");
+        out.push_str("]}");
     }
     out.push_str("],\"events\":[");
     for (i, e) in s.events.iter().enumerate() {
@@ -299,7 +333,65 @@ pub fn json_state(s: &Snapshot) -> String {
         }
         out.push_str(&v.to_string());
     }
-    out.push_str("]}");
+    // S4.x: the atlas layers.
+    out.push_str("],\"country_of\":[");
+    for (i, v) in s.country_of.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&v.to_string());
+    }
+    out.push_str("],\"countries\":[");
+    for (i, c) in s.countries.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("[{},{}]", c[0], c[1]));
+    }
+    out.push_str("],\"wild\":[");
+    for (i, v) in s.wild.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&v.to_string());
+    }
+    out.push_str("],\"cleared\":[");
+    for (i, v) in s.cleared.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(if *v { "1" } else { "0" });
+    }
+    out.push_str("],\"farmed\":[");
+    for (i, v) in s.farmed.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(if *v { "1" } else { "0" });
+    }
+    out.push_str("],\"wear\":[");
+    for (i, v) in s.wear.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&v.to_string());
+    }
+    out.push_str("],\"names\":[");
+    for (i, v) in s.names.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("\"{}\"", v));
+    }
+    out.push_str("],\"resistant\":[");
+    for (i, v) in s.resistant.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(if *v { "1" } else { "0" });
+    }
+    out.push_str(&format!("],\"autosaved_year\":{}", s.autosaved_year));
+    out.push_str("}");
     out
 }
 
@@ -429,7 +521,7 @@ fn serve_conn(mut s: TcpStream, land: &str, snap: &Arc<Mutex<Snapshot>>, ctrl: &
 
 /// Run the world and the server. Blocks until the process is killed.
 pub fn run(seed: u64, port: u16, lan: bool) {
-    let control = Arc::new(Mutex::new(Control { paused: false, speed: 1 }));
+    let control = Arc::new(Mutex::new(Control { paused: false, speed: 1, autosaved_year: 0 }));
     let start = World::new(seed);
     let snap: Arc<Mutex<Snapshot>> = Arc::new(Mutex::new(snapshot(&start)));
     let land = json_land(seed);
@@ -437,6 +529,7 @@ pub fn run(seed: u64, port: u16, lan: bool) {
     // The world thread: steps the world and publishes a snapshot weekly.
     let wctrl = control.clone();
     let wsnap = snap.clone();
+    let mut last_auto = std::time::Instant::now();
     thread::spawn(move || {
         let mut w = World::new(seed);
         loop {
@@ -455,8 +548,22 @@ pub fn run(seed: u64, port: u16, lan: bool) {
                 w.step();
             }
             if w.tick % 4 == 0 {
-                let s = snapshot(&w);
+                let mut s = snapshot(&w);
+                s.autosaved_year = wctrl.lock().unwrap().autosaved_year;
                 *wsnap.lock().unwrap() = s;
+            }
+            // S4.10: autosave every five minutes: a new file, then a rename.
+            if last_auto.elapsed() >= Duration::from_secs(300) {
+                if std::fs::create_dir_all("saves").is_ok() {
+                    let tmp = std::path::Path::new("saves/seed.autosave.tmp");
+                    let fin_path = format!("saves/seed{}.autosave", seed);
+                    let fin = std::path::Path::new(&fin_path);
+                    if nexterra_core::save::save(&w, tmp).is_ok() {
+                        let _ = std::fs::rename(tmp, fin);
+                        wctrl.lock().unwrap().autosaved_year = w.year() as i64;
+                    }
+                }
+                last_auto = std::time::Instant::now();
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -515,7 +622,7 @@ mod tests {
         let w = test_world();
         let s = snapshot(&w);
         let land = json_land(1);
-        let mut control = Control { paused: false, speed: 1 };
+        let mut control = Control { paused: false, speed: 1, autosaved_year: 0 };
         let (status, ctype, body) = handle("GET", "/", "", &land, &s, &mut control);
         assert_eq!(status, 200);
         assert_eq!(ctype, "text/html");
@@ -545,7 +652,7 @@ mod tests {
         let w = test_world();
         let s = snapshot(&w);
         let land = json_land(1);
-        let mut control = Control { paused: false, speed: 1 };
+        let mut control = Control { paused: false, speed: 1, autosaved_year: 0 };
         let (status, _, _) = handle(
             "POST",
             "/control",
@@ -570,5 +677,25 @@ mod tests {
         // A speed outside 1..8 is ignored.
         handle("POST", "/control", "{\"speed\":99}", &land, &s, &mut control);
         assert_eq!(control.speed, 2);
+    }
+
+    /// S4: the snapshot carries every field the atlas paints with.
+    #[test]
+    fn the_atlas_fields_are_published() {
+        let w = test_world();
+        let s = snapshot(&w);
+        assert_eq!(s.country_of.len(), REGIONS);
+        assert_eq!(s.wild.len(), REGIONS);
+        assert_eq!(s.cleared.len(), REGIONS);
+        assert_eq!(s.farmed.len(), REGIONS);
+        assert_eq!(s.wear.len(), REGIONS);
+        assert!(!s.names.is_empty());
+        assert_eq!(s.resistant.len(), s.dials.len());
+        let j = json_state(&s);
+        assert!(j.contains("\"country_of\""));
+        assert!(j.contains("\"countries\""));
+        assert!(j.contains("\"autosaved_year\""));
+        assert!(j.contains("\"infected\""));
+        assert!(j.contains("\"resistant\""));
     }
 }

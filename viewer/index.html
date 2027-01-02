@@ -1,202 +1,1278 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<title>NexTerra viewer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NexTerra — the painted atlas</title>
 <style>
-  body { font-family: monospace; background: #111; color: #ddd; margin: 12px; }
-  h1 { font-size: 16px; margin: 0 0 8px 0; }
-  #stats { margin-bottom: 8px; }
-  #stats span { margin-right: 16px; }
-  button { background: #222; color: #ddd; border: 1px solid #555; padding: 4px 10px; margin-right: 6px; cursor: pointer; }
-  button.on { background: #4a4; border-color: #6d6; }
-  #map { display: block; margin: 10px 0; cursor: pointer; }
-  #panel { border: 1px solid #444; padding: 8px; max-width: 900px; }
-  .bar { display: inline-block; width: 120px; height: 8px; background: #333; vertical-align: middle; }
-  .bar i { display: block; height: 8px; background: #6a6; }
-  .grp { border-top: 1px solid #333; padding: 6px 0; }
-  .ev { border-top: 1px solid #333; padding: 2px 0; }
-  small { color: #888; }
+:root{
+  --parch:#e9dfc6; --ink:#3d3428; --panel:#f3ecd9; --panel2:#e7dcc0;
+  --line:#8a7a5c; --accent:#7a5c2e; --text:#3d3428; --muted:#7a6f58;
+  --shadow:rgba(60,45,25,.35);
+}
+body.evening{
+  --parch:#241f18; --ink:#d8cdb4; --panel:#2c261d; --panel2:#241f16;
+  --line:#5c5140; --accent:#c9a86a; --text:#d8cdb4; --muted:#9a8f78;
+  --shadow:rgba(0,0,0,.55);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--parch);
+  font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;color:var(--text)}
+#map,#over{position:absolute;inset:0;width:100%;height:100%}
+#over{pointer-events:none}
+#hud{position:absolute;top:8px;left:8px;display:flex;flex-direction:column;gap:6px;
+  pointer-events:none;transition:opacity .8s}
+#hud .row{display:flex;gap:6px;align-items:center;pointer-events:auto}
+.chip{background:var(--panel);border:1px solid var(--line);border-radius:6px;
+  padding:3px 8px;box-shadow:0 1px 4px var(--shadow);white-space:nowrap}
+button{background:var(--panel);color:var(--text);border:1px solid var(--line);
+  border-radius:6px;padding:3px 9px;font:inherit;cursor:pointer;
+  box-shadow:0 1px 4px var(--shadow)}
+button:hover{border-color:var(--accent)}
+button.on{background:var(--accent);color:var(--panel)}
+#topright{position:absolute;top:8px;right:8px;display:flex;gap:6px;transition:opacity .8s}
+#bottomleft{position:absolute;bottom:44px;left:8px;display:flex;flex-direction:column;
+  gap:6px;max-width:340px;transition:opacity .8s}
+#legend{background:var(--panel);border:1px solid var(--line);border-radius:6px;
+  padding:6px 8px;display:none;box-shadow:0 1px 4px var(--shadow)}
+#legend b{display:block;margin-bottom:3px}
+#legend .sw{display:inline-block;width:44px;height:10px;border:1px solid var(--line);
+  vertical-align:middle;margin-right:6px}
+#timeline{position:absolute;bottom:8px;left:8px;right:8px;display:flex;gap:8px;
+  align-items:center;background:var(--panel);border:1px solid var(--line);
+  border-radius:8px;padding:5px 10px;box-shadow:0 1px 6px var(--shadow);
+  transition:opacity .8s}
+#timeline input[type=range]{flex:1}
+#tlYear{min-width:90px;text-align:center}
+#panel{position:absolute;top:0;right:0;bottom:0;width:340px;max-width:86vw;
+  background:var(--panel);border-left:1px solid var(--line);
+  box-shadow:-2px 0 10px var(--shadow);transform:translateX(105%);
+  transition:transform .25s ease,opacity .8s;display:flex;flex-direction:column}
+#panel.open{transform:translateX(0)}
+#panel .tabs{display:flex;border-bottom:1px solid var(--line)}
+#panel .tabs button{flex:1;border-radius:0;border:none;border-bottom:2px solid transparent;
+  box-shadow:none;padding:7px 2px}
+#panel .tabs button.on{border-bottom-color:var(--accent);background:var(--panel2)}
+#panelBody{flex:1;overflow:auto;padding:10px}
+#panelBody h3{margin:2px 0 6px;font-size:14px}
+#panelBody .kv{display:flex;justify-content:space-between;gap:8px;
+  border-bottom:1px dotted var(--line);padding:2px 0}
+#panelBody .kv span:last-child{text-align:right}
+#panelBody .grp{border:1px solid var(--line);border-radius:6px;padding:6px;margin:6px 0;
+  background:var(--panel2)}
+#panelBody .bar{height:6px;background:var(--panel2);border:1px solid var(--line);
+  border-radius:3px;position:relative;margin:2px 0 5px}
+#panelBody .bar i{position:absolute;top:0;bottom:0;left:0;border-radius:3px}
+#panelBody .ev{border-bottom:1px dotted var(--line);padding:3px 0;cursor:pointer}
+#panelBody .ev:hover{background:var(--panel2)}
+#panelBody .cause{color:var(--accent);cursor:pointer;text-decoration:underline}
+body.idle #hud,body.idle #topright,body.idle #bottomleft,body.idle #timeline{opacity:.12}
+body.idle #panel{opacity:.25}
+.small{font-size:11px;color:var(--muted)}
 </style>
 </head>
 <body>
-<h1>NexTerra viewer</h1>
-<div id="stats">loading land&hellip;</div>
-<div id="controls">
-  <button id="pause">pause</button>
-  <button data-speed="1" class="on">1x</button>
-  <button data-speed="2">2x</button>
-  <button data-speed="4">4x</button>
-  <button data-speed="8">8x</button>
+<canvas id="map"></canvas>
+<canvas id="over"></canvas>
+
+<div id="hud">
+  <div class="row"><span class="chip" id="chipYear">year —</span>
+    <span class="chip" id="chipPop">people —</span>
+    <span class="chip" id="chipFood">food —</span>
+    <span class="chip" id="chipSeason">season —</span></div>
+  <div class="row">
+    <button id="zin" title="zoom in">+</button>
+    <button id="zout" title="zoom out">−</button>
+    <button id="zreset" title="whole map">map</button>
+    <span class="chip small" id="chipZoom">zoom 1.0</span>
+  </div>
 </div>
-<svg id="map"></svg>
-<div id="panel">click a region</div>
-<div id="events"></div>
+
+<div id="topright">
+  <span class="chip small" id="chipFps">— fps</span>
+  <span class="chip small" id="chipSave">autosave: —</span>
+  <button id="btnEvening" title="evening mode">evening</button>
+</div>
+
+<div id="bottomleft">
+  <div class="row" style="display:flex;gap:6px">
+    <button data-layer="none" class="on">plain</button>
+    <button data-layer="food">food</button>
+    <button data-layer="peoples">peoples</button>
+    <button data-layer="loyalty">loyalty</button>
+    <button data-layer="disease">disease</button>
+  </div>
+  <div id="legend"></div>
+</div>
+
+<div id="timeline">
+  <span class="small">timeline</span>
+  <button id="tlPrev">◀</button>
+  <button id="tlPlay">play</button>
+  <button id="tlNext">▶</button>
+  <input type="range" id="tlRange" min="0" max="0" value="0">
+  <span id="tlYear">live</span>
+  <button id="tlNow">now</button>
+</div>
+
+<div id="panel">
+  <div class="tabs">
+    <button data-tab="region" class="on">region</button>
+    <button data-tab="people">people</button>
+    <button data-tab="leader">leader</button>
+    <button data-tab="country">country</button>
+    <button data-tab="events">events</button>
+  </div>
+  <div id="panelBody"></div>
+</div>
+
 <script>
 "use strict";
-const KIND_COLORS = ["#246", "#a90", "#4a4", "#284", "#777"];
-const KIND_NAMES = ["water", "desert", "grass", "forest", "mountain"];
-const FEELING_NAMES = ["hunger", "fear", "anger", "hope", "loyalty"];
-const DIAL_NAMES = ["save food", "move early", "protest", "obey", "trust leader", "trust strangers", "share food", "courage"];
-const ACTION_NAMES = ["work", "move", "share", "save", "protest"];
-const REASON_NAMES = ["none", "anger", "move early", "share food", "save food", "follow", "leader"];
-const EVENT_NAMES = ["", "group death", "migration", "merge", "protest", "move", "famine", "death spike", "leader rise", "leader fall"];
+/* ============================================================
+   NexTerra — the painted atlas (stage 4).
+   The core stays in Rust; everything here paints what it says.
+   Land comes from /land once; the changing numbers from /state.
+   ============================================================ */
+const W = 25, H = 20, N = W * H;
+const TW = 2400, TH = 1500;                 // world texture size
+const CW = TW / W, CH = TH / H;             // cell size
+const KIND = ["water","desert","grass","forest","mountain"];
+const EVN = ["?","group death","migration","merge","protest","move","famine",
+  "death spike","leader rise","leader fall","discovery","people split",
+  "people join","war","conquest","union","breakaway","report","plague"];
+const DIALS = ["save food","move early","protest","obey","trust leader",
+  "trust strangers","share food","courage"];
 
-let land = null;
-let selected = -1;
-let people_by_region = [];
+/* ---------- tiny deterministic PRNG (fine land only) ---------- */
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;
+  let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;
+  return((t^t>>>14)>>>0)/4294967296}}
 
-function el(id) { return document.getElementById(id); }
+/* ---------- state ---------- */
+let land = null;            // {width,height,regions:[{i,kind,capacity,neighbors}]}
+let state = null;           // newest /state
+let seed = 0;
+let sel = null;             // selected region index
+let tab = "region";
+let layer = "none";
+let evening = matchMedia("(prefers-color-scheme: dark)").matches;
+/* view transform */
+let scale = 1, panX = 0, panY = 0;
+let cvW = 0, cvH = 0;
+/* timeline (S4.7): who owned each region, every year */
+let timeline = [];          // [{year, own:Uint16Array}]
+let tlIndex = -1;           // -1 = live
+let tlPlaying = false, tlTimer = null;
+/* idle + fps */
+let idleTimer = null, frameEMA = 16.7, lastFrame = 0, frameCount = 0;
+/* banners cache */
+const bannerCache = new Map();
+/* breakaway knowledge: parent country -> true (S4.8) */
+let breakawayParents = new Set();
+let seenEvents = new Set();
 
-function post(path, body) {
-  fetch(path, { method: "POST", body: body }).catch(function() {});
-}
+/* ---------- dom ---------- */
+const $ = id => document.getElementById(id);
+const mapCv = $("map"), overCv = $("over");
+const octx = overCv.getContext("2d");
 
-function hexPositions(w, h) {
-  // Offset rows, pointy-top hexes drawn as flat polygons in an SVG.
-  const r = 9, dx = r * 1.8, dy = r * 1.6;
-  const pos = [];
-  for (let i = 0; i < w * h; i++) {
-    const x = i % w, y = Math.floor(i / w);
-    pos.push([x * dx + (y % 2 ? dx / 2 : 0) + r, y * dy + r]);
+/* ============================================================
+   S4.1/S4.2: the fine land, painted once.
+   Heights come from the region kinds; every region keeps its
+   number, kind and neighbours from the core.
+   ============================================================ */
+let heights = new Float32Array(N);
+let paintCv = null;         // 2400x1500 painted map
+let idTexData = null;       // Uint16Array region id per pixel
+
+function cellCX(x, y){ return (x + 0.5 + 0.5 * (y % 2)) * CW; }
+function cellCY(y){ return (y + 0.5) * CH; }
+function centerOf(i){ const x = i % W, y = (i / W) | 0;
+  return [cellCX(x, y), cellCY(y)]; }
+
+function buildHeights(){
+  const rnd = mulberry32(seed * 2654435761 % 4294967296);
+  const base = [0.06, 0.30, 0.45, 0.52, 0.92];   // by kind
+  for (let i = 0; i < N; i++){
+    const k = land.regions[i].kind;
+    heights[i] = base[k] + rnd() * 0.14;
   }
-  return { pos, r, dx, dy };
 }
 
-function drawMap() {
-  const w = land.width, h = land.height;
-  const { pos, r } = hexPositions(w, h);
-  const svg = el("map");
-  svg.setAttribute("width", w * r * 1.8 + r * 2);
-  svg.setAttribute("height", h * r * 1.6 + r * 2);
-  let html = "";
-  for (let i = 0; i < land.regions.length; i++) {
-    const [cx, cy] = pos[i];
-    let pts = [];
-    for (let k = 0; k < 6; k++) {
-      const a = Math.PI / 180 * (60 * k - 30);
-      pts.push((cx + r * Math.cos(a)).toFixed(1) + "," + (cy + r * Math.sin(a)).toFixed(1));
+function hexEdge(ax, ay, bx, by){
+  // midpoint + a segment perpendicular to the centre line
+  const mx = (ax + bx) / 2, my = (ay + by) / 2;
+  let dx = bx - ax, dy = by - ay;
+  const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+  const px = -dy, py = dx, h = Math.min(CW, CH) * 0.42;
+  return [mx - px * h, my - py * h, mx + px * h, my + py * h];
+}
+
+function buildPaint(){
+  paintCv = document.createElement("canvas");
+  paintCv.width = TW; paintCv.height = TH;
+  const g = paintCv.getContext("2d");
+  const rnd = mulberry32(seed ^ 0x5f3759df);
+
+  // parchment base
+  g.fillStyle = "#e9dfc6"; g.fillRect(0, 0, TW, TH);
+  // fibre noise
+  const nz = document.createElement("canvas");
+  nz.width = 300; nz.height = 190;
+  const nzg = nz.getContext("2d");
+  const img = nzg.createImageData(300, 190);
+  for (let i = 0; i < 300 * 190; i++){
+    const v = 225 + Math.floor(rnd() * 30);
+    img.data[i*4] = v; img.data[i*4+1] = v - 6; img.data[i*4+2] = v - 22;
+    img.data[i*4+3] = 26;
+  }
+  nzg.putImageData(img, 0, 0);
+  g.drawImage(nz, 0, 0, TW, TH);
+
+  // terrain shading from the heightfield (low-res, upscaled smooth)
+  const hf = document.createElement("canvas");
+  hf.width = W * 4; hf.height = H * 4;
+  const hfg = hf.getContext("2d");
+  const himg = hfg.createImageData(W * 4, H * 4);
+  for (let y = 0; y < H * 4; y++){
+    for (let x = 0; x < W * 4; x++){
+      const cx = Math.min(W - 1, Math.floor(x / 4)), cy = Math.min(H - 1, Math.floor(y / 4));
+      const hgt = heights[cy * W + cx];
+      const k = land.regions[cy * W + cx].kind;
+      let r, gg, b;
+      if (k === 0){ r = 150; gg = 178; b = 196; }            // water
+      else if (k === 4){ r = 150 + hgt * 60; gg = 140 + hgt * 55; b = 120 + hgt * 50; }
+      else if (k === 3){ r = 120; gg = 150; b = 110; }       // forest
+      else if (k === 1){ r = 214; gg = 196; b = 150; }       // desert
+      else { r = 190; gg = 196; b = 140; }                   // grass
+      const i = (y * W * 4 + x) * 4;
+      himg.data[i] = r; himg.data[i+1] = gg; himg.data[i+2] = b; himg.data[i+3] = 120;
     }
-    html += '<polygon points="' + pts.join(" ") + '" data-i="' + i + '" fill="' + KIND_COLORS[land.regions[i].kind] + '" stroke="#111"></polygon>';
   }
-  svg.innerHTML = html;
-  svg.onclick = function(ev) {
-    let t = ev.target;
-    while (t && t.tagName !== "polygon") t = t.parentNode;
-    if (t && t.dataset) { selected = parseInt(t.dataset.i, 10); renderPanel(); }
+  hfg.putImageData(himg, 0, 0);
+  g.drawImage(hf, 0, 0, TW, TH);   // smooth upscale = soft terrain
+
+  // hillshade: light from the north-west
+  g.globalAlpha = 0.16;
+  for (let y = 1; y < H; y++) for (let x = 1; x < W; x++){
+    const i = y * W + x;
+    const sx = heights[i] - heights[i - 1], sy = heights[i] - heights[i - W];
+    const [cx, cy] = centerOf(i);
+    g.strokeStyle = (sx + sy) > 0 ? "#fff8e0" : "#4a3d28";
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(cx - CW * 0.3, cy - CH * 0.3);
+    g.lineTo(cx + CW * 0.3, cy + CH * 0.3);
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+
+  // S4.1: region borders follow the land — faint everywhere,
+  // darker along ridges (mountain-mountain) and river crossings.
+  g.lineCap = "round";
+  for (let i = 0; i < N; i++){
+    for (const j of land.regions[i].neighbors){
+      if (j < i) continue;
+      const [ax, ay] = centerOf(i), [bx, by] = centerOf(j);
+      const e = hexEdge(ax, ay, bx, by);
+      const ki = land.regions[i].kind, kj = land.regions[j].kind;
+      let col = "rgba(107,93,69,0.4)", wd = 1.2;
+      if (ki === 4 && kj === 4){ col = "rgba(74,66,56,0.8)"; wd = 2.4; }        // ridge
+      else if ((ki === 0) !== (kj === 0)){ col = "rgba(63,93,110,0.85)"; wd = 2.2; } // coast
+      g.strokeStyle = col; g.lineWidth = wd;
+      g.beginPath(); g.moveTo(e[0], e[1]); g.lineTo(e[2], e[3]); g.stroke();
+    }
+  }
+
+  // S4.1: rivers flow downhill between neighbouring regions.
+  for (let i = 0; i < N; i++){
+    for (const j of land.regions[i].neighbors){
+      if (j < i) continue;
+      const ki = land.regions[i].kind, kj = land.regions[j].kind;
+      if (ki === 0 || kj === 0) continue;
+      const dh = heights[i] - heights[j];
+      if (Math.abs(dh) < 0.24) continue;
+      const hi = dh > 0 ? i : j, lo = dh > 0 ? j : i;
+      const [ax, ay] = centerOf(hi), [bx, by] = centerOf(lo);
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      let dx = bx - ax, dy = by - ay; const L = Math.hypot(dx, dy) || 1;
+      const s = ((i * 31 + j) % 2) ? 1 : -1;
+      const px = -dy / L * L * 0.22 * s, py = dx / L * L * 0.22 * s;
+      g.strokeStyle = "rgba(90,125,140,0.85)"; g.lineWidth = 2.6;
+      g.beginPath();
+      g.moveTo(ax, ay);
+      g.quadraticCurveTo(mx + px, my + py, bx, by);
+      g.stroke();
+    }
+  }
+
+  // mountains: side-view peaks; forests: firs; desert: stipple; water: waves
+  for (let i = 0; i < N; i++){
+    const [cx, cy] = centerOf(i);
+    const k = land.regions[i].kind;
+    const r2 = mulberry32(seed * 7919 + i * 104729);
+    if (k === 4){
+      const npeaks = 2 + Math.floor(r2() * 2);
+      for (let p = 0; p < npeaks; p++){
+        const px = cx + (r2() - 0.5) * CW * 0.5;
+        const py = cy + (r2() - 0.5) * CH * 0.4;
+        const s = 10 + r2() * 12;
+        g.fillStyle = "#8a7f6d"; g.strokeStyle = "#4a4238"; g.lineWidth = 1.4;
+        g.beginPath();
+        g.moveTo(px - s, py + s * 0.7);
+        g.lineTo(px, py - s);
+        g.lineTo(px + s, py + s * 0.7);
+        g.closePath(); g.fill(); g.stroke();
+        if (heights[i] > 0.82){
+          g.fillStyle = "#f4f2ea";
+          g.beginPath();
+          g.moveTo(px - s * 0.3, py - s * 0.55);
+          g.lineTo(px, py - s);
+          g.lineTo(px + s * 0.3, py - s * 0.55);
+          g.closePath(); g.fill();
+        }
+      }
+    } else if (k === 3){
+      for (let t = 0; t < 5; t++){
+        const px = cx + (r2() - 0.5) * CW * 0.62;
+        const py = cy + (r2() - 0.5) * CH * 0.55;
+        g.fillStyle = "#3f5d3a";
+        g.beginPath();
+        g.moveTo(px, py - 7); g.lineTo(px - 4.5, py + 3); g.lineTo(px + 4.5, py + 3);
+        g.closePath(); g.fill();
+        g.strokeStyle = "#5a4632"; g.lineWidth = 1.6;
+        g.beginPath(); g.moveTo(px, py + 3); g.lineTo(px, py + 6); g.stroke();
+      }
+    } else if (k === 1){
+      g.fillStyle = "rgba(150,128,84,0.5)";
+      for (let t = 0; t < 26; t++){
+        const px = cx + (r2() - 0.5) * CW * 0.7;
+        const py = cy + (r2() - 0.5) * CH * 0.6;
+        g.fillRect(px, py, 1.6, 1.6);
+      }
+    } else if (k === 0){
+      g.strokeStyle = "rgba(109,143,163,0.5)"; g.lineWidth = 1.2;
+      for (let t = 0; t < 3; t++){
+        const py = cy + (t - 1) * 9;
+        g.beginPath();
+        g.moveTo(cx - 16, py);
+        g.quadraticCurveTo(cx - 8, py - 4, cx, py);
+        g.quadraticCurveTo(cx + 8, py + 4, cx + 16, py);
+        g.stroke();
+      }
+    }
+  }
+
+  // vignette + scorched edges
+  const vg = g.createRadialGradient(TW/2, TH/2, TH*0.35, TW/2, TH/2, TH*0.85);
+  vg.addColorStop(0, "rgba(60,45,25,0)");
+  vg.addColorStop(1, "rgba(60,45,25,0.30)");
+  g.fillStyle = vg; g.fillRect(0, 0, TW, TH);
+
+  // S4.3: the id texture — which region every pixel belongs to.
+  idTexData = new Uint16Array(TW * TH);
+  for (let y = 0; y < TH; y++){
+    const cy = Math.min(H - 1, Math.floor(y / CH));
+    const off = 0.5 * (cy % 2);
+    for (let x = 0; x < TW; x++){
+      const cx = Math.max(0, Math.min(W - 1, Math.floor(x / CW - off)));
+      idTexData[y * TW + x] = cy * W + cx;
+    }
+  }
+}
+
+/* ============================================================
+   WebGL2: paint-once texture, colour-by-number, layers, seasons
+   ============================================================ */
+let gl = null, prog = null, uLoc = {};
+let paintTex, idTex, colorTex, flagTex, heatTex;
+const colorData = new Uint8Array(N * 4);
+const flagData = new Uint8Array(N * 4);
+const heatData = new Uint8Array(N * 4);
+
+const VS = `#version 300 es
+layout(location=0) in vec2 aPos;
+out vec2 vUv;
+void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+const FS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+in vec2 vUv;
+out vec4 frag;
+uniform sampler2D uPaint;
+uniform usampler2D uId;
+uniform sampler2D uColors;   // 500x1 RGBA8 owner colours
+uniform sampler2D uFlags;    // 500x1: r infected, g burned, b cleared, a farmed
+uniform sampler2D uHeat;     // 500x1 RGBA8 layer heat
+uniform vec2 uRes;           // texture size
+uniform vec2 uScreen;        // canvas size in pixels
+uniform vec2 uPan;           // screen-space pan
+uniform float uScale;        // screen-space zoom
+uniform int uLayer;          // 0 none 1 food 2 peoples 3 loyalty 4 disease
+uniform float uWinter;       // 0..1
+uniform float uDrought;      // 0..1
+uniform float uEvening;      // 0..1
+uniform vec3 uLayerCol;
+
+float hash21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+void main(){
+  vec2 px = vUv * uRes;                    // texel coords (unused directly)
+  // screen (top-down, like the 2D overlay) -> world texel coords
+  vec2 screenTopDown = vec2(gl_FragCoord.x, uScreen.y - gl_FragCoord.y);
+  vec2 world = (screenTopDown - uPan) / uScale;
+  vec2 uv = world / uRes;
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0){
+    frag = vec4(mix(vec3(0.16,0.14,0.11), vec3(0.07,0.06,0.05), uEvening), 1.0);
+    return;
+  }
+  vec4 paint = texture(uPaint, uv);
+  ivec2 t = ivec2(floor(world));
+  uint idu = texelFetch(uId, t, 0).r;
+  int id = int(idu);
+
+  vec4 col = texelFetch(uColors, ivec2(id, 0), 0);
+  vec4 fl = texelFetch(uFlags, ivec2(id, 0), 0);
+  vec4 ht = texelFetch(uHeat, ivec2(id, 0), 0);
+
+  // S4.3: soft darker borders where the region number changes.
+  float edge = 0.0;
+  for (int d = 0; d < 4; d++){
+    ivec2 o = t + (d == 0 ? ivec2(2,0) : d == 1 ? ivec2(-2,0) : d == 2 ? ivec2(0,2) : ivec2(0,-2));
+    if (o.x >= 0 && o.x < int(uRes.x) && o.y >= 0 && o.y < int(uRes.y)){
+      if (int(texelFetch(uId, o, 0).r) != id) edge = 1.0;
+    }
+  }
+  vec3 base = paint.rgb;
+  // owner tint: multiply parchment by the country colour (soft)
+  base = mix(base, base * col.rgb * 1.25, col.a * 0.55);
+  base *= mix(1.0, 0.70, edge);
+
+  // S4.6: layer patterns, colour-blind safe (each layer has its own pattern)
+  if (uLayer == 1){        // food: dots
+    float d = step(0.72, hash21(floor(gl_FragCoord.xy / 7.0)));
+    base = mix(base, mix(base, uLayerCol, 0.75), d * ht.r);
+  } else if (uLayer == 2){ // peoples: stripes
+    float s = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) / 9.0));
+    base = mix(base, mix(base, uLayerCol, 0.6), s * ht.r);
+  } else if (uLayer == 3){ // loyalty: cross-hatch
+    float a = step(0.6, fract((gl_FragCoord.x - gl_FragCoord.y) / 8.0));
+    float b = step(0.6, fract((gl_FragCoord.x + gl_FragCoord.y) / 8.0));
+    base = mix(base, mix(base, uLayerCol, 0.7), max(a, b) * ht.r);
+  } else if (uLayer == 4){ // disease: coarse dots + pulse feel
+    float d = step(0.6, hash21(floor(gl_FragCoord.xy / 11.0)));
+    base = mix(base, mix(base, uLayerCol, 0.8), d * ht.r);
+  }
+
+  // S4.9: scars — burned ground chars, cleared land shows fields.
+  float burn = fl.g;
+  float field = fl.a;
+  float clearedBit = fl.b;
+  if (burn > 0.5){
+    float n = hash21(floor(gl_FragCoord.xy / 5.0));
+    base = mix(base, vec3(0.22, 0.16, 0.12), step(0.45, n) * 0.7);
+  }
+  if (field > 0.5){
+    float f = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y * 2.0) / 10.0));
+    base = mix(base, mix(vec3(0.72, 0.66, 0.32), vec3(0.55, 0.62, 0.28), f), 0.45);
+  } else if (clearedBit > 0.5 && field < 0.5){
+    base = mix(base, vec3(0.66, 0.60, 0.42), 0.30);
+  }
+
+  // S4.9: seasons and drought.
+  base = mix(base, vec3(0.90, 0.92, 0.95), uWinter * 0.5);
+  base = mix(base, vec3(0.78, 0.68, 0.48), uDrought * 0.32);
+
+  // evening mode darkens the parchment.
+  base = mix(base, base * vec3(0.42, 0.40, 0.46), uEvening);
+
+  frag = vec4(base, 1.0);
+}`;
+
+function initGL(){
+  gl = mapCv.getContext("webgl2", { antialias: true, alpha: false });
+  if (!gl){ document.body.innerHTML = "<p style='padding:20px'>WebGL2 is required for the atlas.</p>"; return false; }
+  function compile(type, src){
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+      console.error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS))
+    console.error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  for (const n of ["uPaint","uId","uColors","uFlags","uHeat","uRes","uScreen","uPan",
+      "uScale","uLayer","uWinter","uDrought","uEvening","uLayerCol"])
+    uLoc[n] = gl.getUniformLocation(prog, n);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER,
+    new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  function makeTex(filter){
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  }
+  paintTex = makeTex(gl.LINEAR);
+  idTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, idTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  colorTex = makeTex(gl.NEAREST);
+  flagTex = makeTex(gl.NEAREST);
+  heatTex = makeTex(gl.NEAREST);
+  return true;
+}
+
+function uploadTextures(){
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, paintTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, paintCv);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, idTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, TW, TH, 0, gl.RED,
+    gl.UNSIGNED_SHORT, idTexData);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, colorTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, colorData);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, flagTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, flagData);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, heatTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, heatData);
+  gl.uniform1i(uLoc.uPaint, 0); gl.uniform1i(uLoc.uId, 1);
+  gl.uniform1i(uLoc.uColors, 2); gl.uniform1i(uLoc.uFlags, 3);
+  gl.uniform1i(uLoc.uHeat, 4);
+  gl.uniform2f(uLoc.uRes, TW, TH);
+}
+
+/* ---------- colours ---------- */
+function hsl(h, s, l){ // -> [r,g,b] 0..255
+  h = ((h % 360) + 360) % 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1));
+  const m = l - c / 2;
+  let r, g, b;
+  if (h < 60){ r = c; g = x; b = 0; } else if (h < 120){ r = x; g = c; b = 0; }
+  else if (h < 180){ r = 0; g = c; b = x; } else if (h < 240){ r = 0; g = x; b = c; }
+  else if (h < 300){ r = x; g = 0; b = c; } else { r = c; g = 0; b = x; }
+  return [(r + m) * 255, (g + m) * 255, (b + m) * 255];
+}
+function countryColor(c){
+  if (c < 0) return [0, 0, 0, 0];
+  const [r, g, b] = hsl(c * 137.508, 0.5, 0.52);
+  return [r, g, b, 235];
+}
+function peopleColor(p){
+  const [r, g, b] = hsl(p * 99.7 + 20, 0.42, 0.5);
+  return [r, g, b];
+}
+
+/* rebuild the colour table + flags + heat from the newest state */
+function rebuildDataTextures(){
+  if (!state) return;
+  const own = (tlIndex >= 0 && timeline[tlIndex]) ? timeline[tlIndex].own : state.country_of;
+  for (let i = 0; i < N; i++){
+    let c = own[i];
+    if (c === 65535) c = -1;                 // timeline sentinel for "no country"
+    const col = countryColor(c < 0 ? -1 : c);
+    colorData[i*4] = col[0]; colorData[i*4+1] = col[1];
+    colorData[i*4+2] = col[2]; colorData[i*4+3] = col[3];
+  }
+  // flags: infected (from groups), burned (recent war events), cleared, farmed
+  const burned = new Set();
+  const nowYear = state.year;
+  for (const e of state.events){
+    if ((e.kind === 13 || e.kind === 14) && nowYear - e.year <= 50 && e.place >= 0)
+      burned.add(e.place);
+  }
+  const infected = new Uint8Array(N);
+  for (const g of state.groups) if (g.choice && g.choice.infected) infected[g.region] = 1;
+  for (let i = 0; i < N; i++){
+    flagData[i*4]   = infected[i] ? 255 : 0;
+    flagData[i*4+1] = burned.has(i) ? 255 : 0;
+    flagData[i*4+2] = state.cleared[i] ? 255 : 0;
+    flagData[i*4+3] = state.farmed[i] ? 255 : 0;
+  }
+  // heat for the active layer
+  heatData.fill(0);
+  if (layer === "food"){
+    const store = new Float64Array(N);
+    for (const g of state.groups) store[g.region] += g.store;
+    let mx = 1; for (let i = 0; i < N; i++) mx = Math.max(mx, store[i]);
+    for (let i = 0; i < N; i++){
+      const v = Math.min(255, Math.floor(store[i] / mx * 255));
+      heatData[i*4] = 255 - v; heatData[i*4+1] = v; heatData[i*4+3] = 255; // red->green
+    }
+  } else if (layer === "peoples"){
+    const maj = new Int16Array(N).fill(-1);
+    const cnt = [];
+    for (let i = 0; i < N; i++) cnt.push({});
+    for (const g of state.groups) cnt[g.region][g.people_id] = (cnt[g.region][g.people_id] || 0) + g.people;
+    for (let i = 0; i < N; i++){
+      let best = -1, bn = 0;
+      for (const p in cnt[i]) if (cnt[i][p] > bn){ bn = cnt[i][p]; best = +p; }
+      maj[i] = best;
+      const col = best >= 0 ? peopleColor(best) : [120, 110, 90];
+      heatData[i*4] = col[0]; heatData[i*4+1] = col[1]; heatData[i*4+2] = col[2];
+      heatData[i*4+3] = best >= 0 ? 200 : 60;
+    }
+  } else if (layer === "loyalty"){
+    // loyalty is a dial of a people; show it per region via its majority.
+    const cnt = [];
+    for (let i = 0; i < N; i++) cnt.push({});
+    for (const g of state.groups) cnt[g.region][g.people_id] = (cnt[g.region][g.people_id] || 0) + g.people;
+    for (let i = 0; i < N; i++){
+      let best = -1, bn = 0;
+      for (const p in cnt[i]) if (cnt[i][p] > bn){ bn = cnt[i][p]; best = +p; }
+      const v = best >= 0 ? Math.min(255, Math.floor(state.dials[best][4] / 1000 * 255)) : 0;
+      heatData[i*4] = 255 - v; heatData[i*4+1] = v; heatData[i*4+3] = best >= 0 ? 255 : 60;
+    }
+  } else if (layer === "disease"){
+    for (let i = 0; i < N; i++){
+      if (flagData[i*4] > 0){ heatData[i*4] = 220; heatData[i*4+1] = 60; heatData[i*4+2] = 60; heatData[i*4+3] = 230; }
+    }
+    for (let p = 0; p < state.resistant.length; p++)
+      if (state.resistant[p]) { /* resistant peoples: no overlay */ }
+  }
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, colorTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, N, 1, gl.RGBA, gl.UNSIGNED_BYTE, colorData);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, flagTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, N, 1, gl.RGBA, gl.UNSIGNED_BYTE, flagData);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, heatTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, N, 1, gl.RGBA, gl.UNSIGNED_BYTE, heatData);
+  overlayDirty = true;
+}
+
+/* ============================================================
+   S4.8: procedural banners. Shape from the capital, charge from
+   the ruling people; a breakaway marks the parent's banner.
+   ============================================================ */
+function makeBanner(capital, leaderPeople, hasChild){
+  const key = capital + ":" + leaderPeople + ":" + (hasChild ? 1 : 0);
+  if (bannerCache.has(key)) return bannerCache.get(key);
+  const cv = document.createElement("canvas");
+  cv.width = 40; cv.height = 56;
+  const g = cv.getContext("2d");
+  const [r, gg, b] = hsl(capital * 137.508, 0.55, 0.45);
+  const field = `rgb(${r|0},${gg|0},${b|0})`;
+  const ink = "#2c261d";
+  g.lineWidth = 2;
+  const shape = capital % 3;
+  g.beginPath();
+  if (shape === 0){        // heater shield
+    g.moveTo(4, 4); g.lineTo(36, 4); g.lineTo(36, 30);
+    g.quadraticCurveTo(36, 48, 20, 52);
+    g.quadraticCurveTo(4, 48, 4, 30); g.closePath();
+  } else if (shape === 1){ // square banner
+    g.rect(4, 4, 32, 40);
+    g.moveTo(4, 44); g.lineTo(20, 52); g.lineTo(36, 44);
+  } else {                 // pennant
+    g.moveTo(4, 4); g.lineTo(36, 12); g.lineTo(36, 32); g.lineTo(4, 40); g.closePath();
+  }
+  g.fillStyle = field; g.fill();
+  g.strokeStyle = ink; g.stroke();
+  // charge
+  const charge = (capital * 31 + leaderPeople * 7) % 5;
+  g.save(); g.clip();
+  g.strokeStyle = "rgba(244,238,220,0.95)"; g.fillStyle = "rgba(244,238,220,0.95)";
+  g.lineWidth = 5;
+  if (charge === 1){ g.beginPath(); g.moveTo(4, 20); g.lineTo(36, 20); g.stroke(); }
+  else if (charge === 2){ g.beginPath(); g.moveTo(4, 34); g.lineTo(20, 14); g.lineTo(36, 34); g.stroke(); }
+  else if (charge === 3){ g.fillRect(4, 4, 12, 14); }
+  else if (charge === 4){ g.fillRect(17, 6, 6, 40); g.fillRect(6, 20, 28, 6); }
+  g.restore();
+  if (hasChild){ // S4.8: the parent's banner gains a dashed border
+    g.strokeStyle = "#7a1f1f"; g.lineWidth = 3; g.setLineDash([5, 4]);
+    g.strokeRect(1.5, 1.5, 37, 53);
+    g.setLineDash([]);
+    // a small child banner at the corner
+    g.fillStyle = hslString((capital + 60) % 360, 0.5, 0.5);
+    g.fillRect(26, 38, 12, 16);
+    g.strokeStyle = ink; g.lineWidth = 1.5; g.strokeRect(26, 38, 12, 16);
+  }
+  bannerCache.set(key, cv);
+  return cv;
+}
+function hslString(h, s, l){
+  const [r, g, b] = hsl(h, s, l);
+  return `rgb(${r|0},${g|0},${b|0})`;
+}
+
+/* ============================================================
+   S4.5: name placement — greedy, no overlaps, sized by country
+   ============================================================ */
+function worldToScreen(wx, wy){ return [wx * scale + panX, wy * scale + panY]; }
+
+function countryPop(c){
+  let pop = 0;
+  for (const g of state.groups) if (state.country_of[g.region] === c) pop += g.people;
+  return pop;
+}
+
+function rectsOverlap(a, b){
+  return !(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h < b.y || b.y + b.h < a.y);
+}
+
+function drawNames(g, histOwn){
+  if (!state || !state.countries.length) return;
+  const placed = [];
+  octx.textBaseline = "middle";
+  const cs = state.countries.map((c, i) => ({ i, cap: c[0], lp: c[1] }))
+    .map(c => ({ ...c, pop: histOwn ? histCountryPop(histOwn, c.i) : countryPop(c.i) }))
+    .sort((a, b) => b.pop - a.pop);
+  for (const c of cs){
+    const name = (state.names[c.lp] || "?") + " realm";
+    const size = Math.max(13, Math.min(34, 13 + Math.sqrt(c.pop) / 2.4));
+    octx.font = `bold ${size}px ui-monospace, Menlo, monospace`;
+    const [cx, cy] = centerOf(c.cap);
+    const [sx, sy] = worldToScreen(cx, cy - CH * 0.75);
+    const w = octx.measureText(name).width, h = size + 6;
+    const rect = { x: sx - w / 2, y: sy - h / 2, w, h };
+    if (placed.some(p => rectsOverlap(p, rect))) continue;   // no overlaps
+    placed.push(rect);
+    octx.fillStyle = evening ? "rgba(232,222,196,0.92)" : "rgba(46,38,26,0.92)";
+    octx.strokeStyle = evening ? "rgba(20,16,10,0.8)" : "rgba(240,232,210,0.8)";
+    octx.lineWidth = 3;
+    octx.strokeText(name, sx, sy);
+    octx.fillText(name, sx, sy);
+    // S4.8: banner beside the name
+    const hasChild = breakawayParents.has(state.countries[c.i][1]);
+    const bn = makeBanner(c.cap, c.lp, hasChild);
+    const bx = sx + w / 2 + 8, by = sy - 26;
+    if (bx + 40 < cvW && by + 56 > 0 && bx > -40 && by < cvH)
+      g.drawImage(bn, bx, by, 40, 56);
+    // leader beneath (zoomed in)
+    if (scale > 1.25 && state.leaders[c.lp]){
+      const l = state.leaders[c.lp];
+      const ln = (state.names[c.lp] || "?") + " ruler";
+      octx.font = "11px ui-monospace, monospace";
+      octx.fillStyle = evening ? "rgba(210,200,176,0.85)" : "rgba(60,50,34,0.85)";
+      octx.fillText(ln + (l.stands ? ` (${l.age_years}y)` : " (no leader)"),
+        sx - octx.measureText(ln).width / 2, sy + size * 0.8 + 8);
+    }
+  }
+}
+function histCountryPop(own, c){
+  let pop = 0;
+  for (const g of state.groups) if (own[g.region] === c) pop += g.people;
+  return pop;
+}
+
+/* ============================================================
+   Overlay: S4.4 two zoom levels that blend, villages, glyphs,
+   roads, arrows, ruins, numbers. Culled to the viewport.
+   ============================================================ */
+let overlayDirty = true;
+
+function smooth(a, b, x){ const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+
+function drawOverlay(){
+  octx.clearRect(0, 0, cvW, cvH);
+  if (!state || !land) return;
+  const regionAlpha = smooth(1.05, 1.7, scale);   // S4.4 blend
+  const worldAlpha = 1 - smooth(1.1, 1.8, scale);
+  const histOwn = (tlIndex >= 0 && timeline[tlIndex]) ? timeline[tlIndex].own : null;
+
+  // viewport in world coords (culling)
+  const vx0 = -panX / scale, vy0 = -panY / scale;
+  const vx1 = (cvW - panX) / scale, vy1 = (cvH - panY) / scale;
+  const visible = i => {
+    const [cx, cy] = centerOf(i);
+    return cx > vx0 - CW && cx < vx1 + CW && cy > vy0 - CH && cy < vy1 + CH;
   };
-}
 
-function renderStats(s) {
-  el("stats").innerHTML =
-    "<span>year " + s.year + "</span>" +
-    "<span>people " + s.people + "</span>" +
-    "<span>food " + s.food + "</span>" +
-    "<span>wetness " + s.wetness + "</span>";
-}
-
-function bar(v) {
-  const w = Math.max(0, Math.min(1000, v)) / 10;
-  return '<span class="bar"><i style="width:' + w + '%"></i></span> ' + v;
-}
-
-function renderPanel() {
-  if (selected < 0 || !lastState) { el("panel").innerHTML = "click a region"; return; }
-  const s = lastState;
-  const reg = land.regions[selected];
-  let html = "<b>region " + selected + "</b> (" + KIND_NAMES[reg.kind] +
-    ", capacity " + reg.capacity + ") &mdash; " + (people_by_region[selected] || 0) + " people<br>";
-  const grps = s.groups.filter(function(g) { return g.region === selected; });
-  if (grps.length === 0) html += "<i>no groups</i>";
-  for (const g of grps) {
-    html += '<div class="grp">';
-    html += (g.work === 0 ? "hunters" : "gatherers") + ": " + g.people + " people, store " + g.store +
-      ", hunger " + g.hunger + "<br>";
-    for (let k = 0; k < 5; k++) {
-      html += FEELING_NAMES[k] + " " + bar(g.feelings[k]) + "<br>";
+  octx.save();
+  // ---- world level ----
+  if (worldAlpha > 0.02){
+    octx.globalAlpha = worldAlpha;
+    // region numbers (faint)
+    octx.font = "10px ui-monospace, monospace";
+    octx.textAlign = "center";
+    octx.fillStyle = evening ? "rgba(200,190,166,0.4)" : "rgba(70,60,44,0.4)";
+    for (let i = 0; i < N; i++){
+      if (!visible(i)) continue;
+      const [sx, sy] = worldToScreen(...centerOf(i));
+      octx.fillText(String(i), sx, sy + CH * 0.32);
     }
-    const lead = s.leaders[g.people_id];
-    if (lead && lead.stands) {
-      html += "leader #" + lead.name_idx + ", age " + lead.age_years +
-        ", traits cautious/ruthless/generous/proud: " + lead.traits.join("/") + "<br>";
+    // capital markers
+    for (const c of state.countries){
+      if (!visible(c[0])) continue;
+      const [sx, sy] = worldToScreen(...centerOf(c[0]));
+      octx.fillStyle = "#7a1f1f";
+      octx.beginPath();
+      octx.moveTo(sx, sy - 7); octx.lineTo(sx + 6, sy + 5); octx.lineTo(sx - 6, sy + 5);
+      octx.closePath(); octx.fill();
     }
-    html += "chose: " + ACTION_NAMES[g.choice.action] +
-      " (reason: " + REASON_NAMES[g.choice.reason] +
-      (g.choice.reason ? " " + g.choice.reason_value : "") + ")";
-    html += "</div>";
-  }
-  // The people's dials, when this region has people.
-  if (grps.length > 0) {
-    const d = s.dials[grps[0].people_id] || [];
-    const du = s.dial_used[grps[0].people_id] || [];
-    html += "<div class=\"grp\"><b>dials</b><br>";
-    for (let k = 0; k < 8; k++) {
-      html += DIAL_NAMES[k] + " " + bar(d[k] || 0) +
-        " <small>used " + (du[k] || 0) + "</small><br>";
+    // S4.4: ruins — regions whose people are gone but land was worked
+    for (let i = 0; i < N; i++){
+      if (!visible(i)) continue;
+      const hasGroups = state.groups.some(g => g.region === i);
+      const wasCapital = state.countries.some(c => c[0] === i);
+      if (!hasGroups && (state.cleared[i] || wasCapital)){
+        const [sx, sy] = worldToScreen(...centerOf(i));
+        octx.strokeStyle = evening ? "rgba(190,180,156,0.7)" : "rgba(90,78,58,0.7)";
+        octx.lineWidth = 2;
+        octx.beginPath();
+        octx.moveTo(sx - 5, sy + 5); octx.lineTo(sx - 5, sy - 3);
+        octx.moveTo(sx + 1, sy + 5); octx.lineTo(sx + 1, sy - 6);
+        octx.moveTo(sx - 8, sy - 6); octx.lineTo(sx + 4, sy - 8);
+        octx.stroke();
+      }
     }
-    html += "</div>";
+    // S4.4: trade arrows between countries that share a border
+    const own = histOwn || state.country_of;
+    for (let a = 0; a < state.countries.length; a++){
+      for (let b = a + 1; b < state.countries.length; b++){
+        let border = false;
+        for (const j of land.regions[state.countries[a][0]].neighbors)
+          if (own[j] === state.countries[b][0]){ border = true; break; }
+        if (!border) continue;
+        const [ax, ay] = worldToScreen(...centerOf(state.countries[a][0]));
+        const [bx, by] = worldToScreen(...centerOf(state.countries[b][0]));
+        const mx = (ax + bx) / 2, my = (ay + by) / 2;
+        const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1;
+        octx.strokeStyle = "rgba(122,92,46,0.55)";
+        octx.lineWidth = 1.6;
+        octx.setLineDash([6, 5]);
+        octx.beginPath();
+        octx.moveTo(ax, ay);
+        octx.quadraticCurveTo(mx - dy / L * 30, my + dx / L * 30, bx, by);
+        octx.stroke();
+        octx.setLineDash([]);
+        // arrowhead
+        const t = 0.92;
+        const px = ax + (bx - ax) * t, py = my + (by - ay) * t;
+        octx.fillStyle = "rgba(122,92,46,0.7)";
+        octx.beginPath();
+        octx.moveTo(bx, by);
+        octx.lineTo(bx - dx / L * 8 - dy / L * 4, by - dy / L * 8 + dx / L * 4);
+        octx.lineTo(bx - dx / L * 8 + dy / L * 4, by - dy / L * 8 - dx / L * 4);
+        octx.closePath(); octx.fill();
+      }
+    }
+    drawNames(octx, histOwn);
+    octx.globalAlpha = 1;
   }
-  el("panel").innerHTML = html;
+
+  // ---- region level ----
+  if (regionAlpha > 0.02){
+    octx.globalAlpha = regionAlpha;
+    // S4.4: roads between neighbouring farmed regions
+    octx.strokeStyle = evening ? "rgba(180,168,140,0.5)" : "rgba(96,82,60,0.5)";
+    octx.lineWidth = 1.4;
+    for (let i = 0; i < N; i++){
+      if (!state.farmed[i]) continue;
+      for (const j of land.regions[i].neighbors){
+        if (j < i || !state.farmed[j]) continue;
+        const [ax, ay] = worldToScreen(...centerOf(i));
+        const [bx, by] = worldToScreen(...centerOf(j));
+        octx.beginPath(); octx.moveTo(ax, ay); octx.lineTo(bx, by); octx.stroke();
+      }
+    }
+    // villages + little people (one glyph ≈ 300 people)
+    const byRegion = {};
+    for (const g of state.groups) (byRegion[g.region] = byRegion[g.region] || []).push(g);
+    for (const key in byRegion){
+      const i = +key;
+      if (!visible(i)) continue;
+      const [cx, cy] = centerOf(i);
+      const [sx, sy] = worldToScreen(cx, cy);
+      for (let k = 0; k < byRegion[key].length; k++){
+        const g = byRegion[key][k];
+        const rj = mulberry32(seed * 31 + i * 131 + k * 17);
+        const jx = (rj() - 0.5) * CW * 0.5, jy = (rj() - 0.5) * CH * 0.45;
+        const vx = sx + jx * scale, vy = sy + jy * scale;
+        const col = peopleColor(g.people_id);
+        const rad = 2.5 + Math.sqrt(g.people) / 3.2;
+        octx.fillStyle = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+        octx.strokeStyle = "rgba(40,32,20,0.8)"; octx.lineWidth = 1;
+        octx.beginPath(); octx.arc(vx, vy, rad, 0, 7); octx.fill(); octx.stroke();
+        // little people
+        const n = Math.min(10, Math.floor(g.people / 300));
+        octx.strokeStyle = evening ? "rgba(220,210,186,0.9)" : "rgba(52,44,30,0.9)";
+        octx.lineWidth = 1.2;
+        for (let p = 0; p < n; p++){
+          const ang = p / Math.max(1, n) * Math.PI * 2 + i;
+          const gx = vx + Math.cos(ang) * (rad + 5), gy = vy + Math.sin(ang) * (rad + 5);
+          octx.beginPath();
+          octx.arc(gx, gy - 2.4, 1.1, 0, 7);
+          octx.moveTo(gx, gy - 1.3); octx.lineTo(gx, gy + 1.6);
+          octx.moveTo(gx - 1.4, gy + 0.2); octx.lineTo(gx + 1.4, gy + 0.2);
+          octx.moveTo(gx, gy + 1.6); octx.lineTo(gx - 1.2, gy + 3);
+          octx.moveTo(gx, gy + 1.6); octx.lineTo(gx + 1.2, gy + 3);
+          octx.stroke();
+        }
+      }
+    }
+    octx.globalAlpha = 1;
+  }
+
+  // selection ring
+  if (sel != null){
+    const [sx, sy] = worldToScreen(...centerOf(sel));
+    octx.strokeStyle = "#b3541e"; octx.lineWidth = 2.5;
+    octx.beginPath();
+    octx.ellipse(sx, sy, CW * 0.46 * scale, CH * 0.46 * scale, 0, 0, 7);
+    octx.stroke();
+  }
+  octx.restore();
 }
 
-function renderEvents(s) {
-  let html = "<b>recent events</b><br>";
-  if (s.events.length === 0) html += "<i>none yet</i>";
-  for (const e of s.events) {
-    html += '<div class="ev">year ' + e.year + " " + EVENT_NAMES[e.kind] +
-      (e.place >= 0 ? " region " + e.place : "") + ", size " + e.size +
-      " <small>#" + e.id + "</small></div>";
+/* ============================================================
+   Render loop: 60 fps, 30 when the tab hides (S4.10)
+   ============================================================ */
+function resize(){
+  cvW = window.innerWidth; cvH = window.innerHeight;
+  for (const cv of [mapCv, overCv]){
+    cv.width = cvW; cv.height = cvH;
   }
-  el("events").innerHTML = html;
+  if (gl) gl.viewport(0, 0, cvW, cvH);
+  overlayDirty = true;
 }
 
-let lastState = null;
-function renderState(s) {
-  lastState = s;
-  renderStats(s);
-  people_by_region = [];
-  for (const g of s.groups) {
-    people_by_region[g.region] = (people_by_region[g.region] || 0) + g.people;
-  }
-  // Colour hexes by crowding over capacity.
-  const polys = el("map").getElementsByTagName("polygon");
-  for (let i = 0; i < polys.length; i++) {
-    const cap = Math.max(1, land.regions[i].capacity);
-    const crowding = (people_by_region[i] || 0) * 1000 / cap;
-    const base = KIND_COLORS[land.regions[i].kind];
-    polys[i].setAttribute("fill", base);
-    polys[i].setAttribute("stroke", crowding > 700 ? "#d33" : "#111");
-    polys[i].setAttribute("stroke-width", crowding > 700 ? "2" : "1");
-  }
-  renderPanel();
-  renderEvents(s);
+function seasonOf(tick){
+  const week = tick % 52;
+  return 1600 - Math.abs(week - 26) * 1200 / 26;   // same formula as the core
 }
 
-async function tick() {
+function render(now){
+  requestAnimationFrame(render);
+  // S4.10: half rate when hidden.
+  if (document.hidden && (frameCount++ & 1)) return;
+  const dt = now - lastFrame; lastFrame = now;
+  if (dt > 0 && dt < 200) frameEMA = frameEMA * 0.92 + dt * 0.08;
+  $("chipFps").textContent = Math.round(1000 / frameEMA) + " fps";
+
+  if (!gl || !paintCv) return;
+  gl.useProgram(prog);
+  const winter = state ? Math.max(0, Math.min(1, (700 - seasonOf(state.tick)) / 700)) : 0;
+  const drought = state ? Math.max(0, Math.min(1, (400 - state.wetness) / 400)) : 0;
+  gl.uniform2f(uLoc.uScreen, cvW, cvH);
+  gl.uniform2f(uLoc.uPan, panX, panY);
+  gl.uniform1f(uLoc.uScale, scale);
+  gl.uniform1f(uLoc.uWinter, winter);
+  gl.uniform1f(uLoc.uDrought, drought);
+  gl.uniform1f(uLoc.uEvening, evening ? 1 : 0);
+  gl.uniform1i(uLoc.uLayer, layer === "food" ? 1 : layer === "peoples" ? 2 :
+    layer === "loyalty" ? 3 : layer === "disease" ? 4 : 0);
+  const lc = layer === "food" ? [0.85, 0.3, 0.2] : layer === "peoples" ? [0.3, 0.5, 0.85] :
+    layer === "loyalty" ? [0.85, 0.7, 0.2] : layer === "disease" ? [0.85, 0.25, 0.3] : [1, 1, 1];
+  gl.uniform3f(uLoc.uLayerCol, lc[0], lc[1], lc[2]);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  if (overlayDirty){ overlayDirty = false; drawOverlay(); }
+}
+
+/* ============================================================
+   Interaction: pan, zoom, pick, panels, layers, timeline
+   ============================================================ */
+function fitView(){
+  scale = Math.min(cvW / TW, cvH / TH) * 0.96;
+  panX = (cvW - TW * scale) / 2;
+  panY = (cvH - TH * scale) / 2;
+  overlayDirty = true;
+}
+
+let dragging = false, dragX = 0, dragY = 0, moved = 0;
+mapCv.addEventListener("mousedown", e => {
+  dragging = true; moved = 0; dragX = e.clientX; dragY = e.clientY; wake();
+});
+window.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  panX += e.clientX - dragX; panY += e.clientY - dragY;
+  moved += Math.abs(e.clientX - dragX) + Math.abs(e.clientY - dragY);
+  dragX = e.clientX; dragY = e.clientY;
+  overlayDirty = true;
+});
+window.addEventListener("mouseup", e => {
+  if (dragging && moved < 5) pick(e.clientX, e.clientY);
+  dragging = false;
+});
+mapCv.addEventListener("wheel", e => {
+  e.preventDefault(); wake();
+  const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+  const ns = Math.max(0.4, Math.min(12, scale * f));
+  // zoom at the cursor
+  panX = e.clientX - (e.clientX - panX) * (ns / scale);
+  panY = e.clientY - (e.clientY - panY) * (ns / scale);
+  scale = ns;
+  $("chipZoom").textContent = "zoom " + scale.toFixed(1);
+  overlayDirty = true;
+}, { passive: false });
+
+function pick(px, py){
+  const wx = (px - panX) / scale, wy = (py - panY) / scale;
+  const cy = Math.floor(wy / CH);
+  if (!(cy >= 0 && cy < H)){ closePanel(); return; }
+  const cx = Math.floor(wx / CW - 0.5 * (cy % 2));
+  if (!(cx >= 0 && cx < W)){ closePanel(); return; }
+  sel = cy * W + cx;
+  openPanel();
+  overlayDirty = true;
+}
+
+/* ---------- panels (S4.6) ---------- */
+function openPanel(){ $("panel").classList.add("open"); renderPanel(); }
+function closePanel(){ $("panel").classList.remove("open"); sel = null; overlayDirty = true; }
+
+function bar(v, mx, col){
+  const w = Math.max(0, Math.min(100, v / mx * 100));
+  return `<div class="bar"><i style="width:${w}%;background:${col}"></i></div>`;
+}
+
+function renderPanel(){
+  const b = $("panelBody");
+  if (sel == null || !state){ b.innerHTML = "<p class='small'>click a region</p>"; return; }
+  const r = land.regions[sel];
+  const owner = state.country_of[sel];
+  if (tab === "region"){
+    const groups = state.groups.filter(g => g.region === sel);
+    b.innerHTML = `<h3>region ${sel} — ${KIND[r.kind]}</h3>
+      <div class="kv"><span>owner</span><span>${owner >= 0 ? countryName(owner) : "no country"}</span></div>
+      <div class="kv"><span>capacity</span><span>${r.capacity}</span></div>
+      <div class="kv"><span>wild food</span><span>${state.wild[sel]}</span></div>
+      <div class="kv"><span>soil wear</span><span>${state.wear[sel]}</span></div>
+      <div class="kv"><span>cleared / farmed</span><span>${state.cleared[sel] ? "cleared" : "—"} / ${state.farmed[sel] ? "farmed" : "—"}</span></div>
+      <div class="kv"><span>groups</span><span>${groups.length}</span></div>
+      <h3 style="margin-top:10px">groups here</h3>` +
+      groups.map(g => grpHtml(g)).join("");
+  } else if (tab === "people"){
+    const groups = state.groups.filter(g => g.region === sel);
+    b.innerHTML = `<h3>people of region ${sel}</h3>` +
+      (groups.length ? groups.map(g => grpHtml(g)).join("") : "<p class='small'>none</p>");
+  } else if (tab === "leader"){
+    const groups = state.groups.filter(g => g.region === sel);
+    const pids = [...new Set(groups.map(g => g.people_id))];
+    b.innerHTML = `<h3>leaders of region ${sel}</h3>` + (pids.length ?
+      pids.map(p => leaderHtml(p)).join("") : "<p class='small'>no peoples here</p>");
+  } else if (tab === "country"){
+    b.innerHTML = owner >= 0 ? countryHtml(owner) :
+      `<h3>region ${sel}</h3><p class='small'>no country owns this region</p>`;
+  } else if (tab === "events"){
+    const evs = state.events.filter(e => e.place === sel || e.place === -1);
+    b.innerHTML = `<h3>events</h3>` + (evs.length ? evs.map(e => `
+      <div class="ev" data-ev="${e.id}">
+        <b>${e.year}</b> — ${EVN[e.kind] || "?"} — place ${e.place} — size ${e.size}
+      </div>`).join("") : "<p class='small'>no events recorded here</p>");
+    b.querySelectorAll(".ev").forEach(el => el.onclick = () => {
+      const id = +el.dataset.ev;
+      const e = state.events.find(x => x.id === id);
+      if (e && e.place >= 0){ sel = e.place; renderPanel(); overlayDirty = true; }
+    });
+  }
+}
+
+function grpHtml(g){
+  const feel = ["hunger","fear","anger","hope","loyalty"];
+  return `<div class="grp">
+    <b>${state.names[g.people_id] || "?"}</b> — ${["work","save","move","share","rest","protest"][g.choice.action] || "?"}
+      ${g.choice.infected ? " <span style='color:#b3541e'>(plague)</span>" : ""}
+    <div class="kv"><span>people</span><span>${g.people}</span></div>
+    <div class="kv"><span>food store</span><span>${g.store}</span></div>
+    ${bar(g.store, 2000, "#7a8c3f")}
+    <div class="kv"><span>hunger</span><span>${g.hunger}</span></div>
+    ${bar(g.hunger, 1000, "#a33d2e")}
+    <div class="small">${feel.map((f, i) => f + " " + g.feelings[i]).join(" · ")}</div>
+    <div class="small">choice: ${["work","save food","move","share","rest","protest"][g.choice.action]}
+      — reason ${g.choice.reason} (${g.choice.reason_value})</div>
+  </div>`;
+}
+
+function leaderHtml(p){
+  const l = state.leaders[p];
+  const d = state.dials[p], du = state.dial_used[p];
+  return `<div class="grp">
+    <b>${state.names[p] || "?"}</b>${l && l.stands ? ` — ruler, ${l.age_years} years old` : " — no leader"}
+    ${state.resistant[p] ? " <span style='color:#4a7d3f'>(plague-resistant)</span>" : ""}
+    ${l && l.stands ? `<div class="small">traits: ${l.traits.join(", ")}</div>` : ""}
+    ${DIALS.map((n, i) => `<div class="kv"><span>${n}${du[i] ? " ✗" : ""}</span><span>${d[i]}</span></div>${bar(d[i], 1000, "#7a5c2e")}`).join("")}
+  </div>`;
+}
+
+function countryName(c){
+  const ct = state.countries[c];
+  return ct ? (state.names[ct[1]] || "?") + " realm" : "?" + c;
+}
+
+function countryHtml(c){
+  const ct = state.countries[c];
+  if (!ct) return "<p class='small'>country " + c + " is gone</p>";
+  const regions = [];
+  for (let i = 0; i < N; i++) if (state.country_of[i] === c) regions.push(i);
+  const pop = countryPop(c);
+  const bn = makeBanner(ct[0], ct[1], breakawayParents.has(ct[1]));
+  const bnUrl = bn.toDataURL();
+  return `<h3><img src="${bnUrl}" style="width:28px;vertical-align:middle"> ${countryName(c)}</h3>
+    <div class="kv"><span>capital</span><span>region ${ct[0]}</span></div>
+    <div class="kv"><span>ruling people</span><span>${state.names[ct[1]] || "?"}</span></div>
+    <div class="kv"><span>population</span><span>${pop}</span></div>
+    <div class="kv"><span>regions</span><span>${regions.length}</span></div>
+    ${breakawayParents.has(ct[1]) ? "<div class='small' style='color:#7a1f1f'>a province broke away (dashed border)</div>" : ""}
+    <h3 style='margin-top:10px'>regions</h3>
+    <div class="small">${regions.map(r => `<span style='cursor:pointer;text-decoration:underline' onclick='sel=${r};openPanel()'>${r}</span>`).join(", ")}</div>`;
+}
+
+document.querySelectorAll("#panel .tabs button").forEach(btn => {
+  btn.onclick = () => {
+    tab = btn.dataset.tab;
+    document.querySelectorAll("#panel .tabs button").forEach(x => x.classList.toggle("on", x === btn));
+    renderPanel(); wake();
+  };
+});
+
+/* ---------- layers ---------- */
+const LEGEND = {
+  food: ["food stores", "linear-gradient(90deg,#a33d2e,#7a8c3f)", "dots — red hungry, green full"],
+  peoples: ["majority people", "linear-gradient(90deg,#888,#333)", "stripes — colour = people"],
+  loyalty: ["trust in the leader", "linear-gradient(90deg,#a33d2e,#d9b23f)", "cross-hatch — red low, gold high"],
+  disease: ["plague this year", "#b3541e", "coarse dots — red = sick regions"],
+};
+document.querySelectorAll("[data-layer]").forEach(btn => {
+  btn.onclick = () => {
+    layer = btn.dataset.layer;
+    document.querySelectorAll("[data-layer]").forEach(x => x.classList.toggle("on", x === btn));
+    const lg = $("legend");
+    if (layer === "none") lg.style.display = "none";
+    else {
+      const L = LEGEND[layer];
+      lg.style.display = "block";
+      lg.innerHTML = `<b>${L[0]}</b><span class="sw" style="background:${L[1]}"></span>
+        <span class="small">${L[2]}</span>`;
+    }
+    rebuildDataTextures(); wake();
+  };
+});
+
+/* ---------- evening ---------- */
+function setEvening(v){
+  evening = v;
+  document.body.classList.toggle("evening", v);
+  $("btnEvening").classList.toggle("on", v);
+  overlayDirty = true;
+}
+$("btnEvening").onclick = () => { setEvening(!evening); wake(); };
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", e => setEvening(e.matches));
+
+/* ---------- zoom buttons ---------- */
+$("zin").onclick = () => { scale = Math.min(12, scale * 1.3); $("chipZoom").textContent = "zoom " + scale.toFixed(1); overlayDirty = true; wake(); };
+$("zout").onclick = () => { scale = Math.max(0.4, scale / 1.3); $("chipZoom").textContent = "zoom " + scale.toFixed(1); overlayDirty = true; wake(); };
+$("zreset").onclick = () => { fitView(); wake(); };
+
+/* ---------- timeline (S4.7) ---------- */
+function tlUpdate(){
+  const r = $("tlRange");
+  r.max = Math.max(0, timeline.length - 1);
+  r.value = tlIndex >= 0 ? tlIndex : Math.max(0, timeline.length - 1);
+  $("tlYear").textContent = tlIndex >= 0 && timeline[tlIndex]
+    ? "year " + timeline[tlIndex].year
+    : "live" + (state ? " (year " + state.year + ")" : "");
+  $("tlPlay").textContent = tlPlaying ? "pause" : "play";
+}
+function tlSet(i){
+  tlIndex = Math.max(-1, Math.min(timeline.length - 1, i));
+  tlUpdate(); rebuildDataTextures();
+}
+$("tlRange").addEventListener("input", e => { tlSet(+e.target.value); wake(); });
+$("tlPrev").onclick = () => { tlSet(tlIndex < 0 ? timeline.length - 2 : tlIndex - 1); wake(); };
+$("tlNext").onclick = () => { tlSet(tlIndex + 1 >= timeline.length - 1 ? -1 : tlIndex + 1); wake(); };
+$("tlNow").onclick = () => { tlSet(-1); wake(); };
+$("tlPlay").onclick = () => {
+  tlPlaying = !tlPlaying;
+  if (tlPlaying){
+    if (tlIndex < 0) tlSet(0);
+    tlTimer = setInterval(() => {
+      if (tlIndex >= timeline.length - 1){ tlPlaying = false; tlSet(-1); }
+      else tlSet(tlIndex + 1);
+      tlUpdate();
+    }, 120);
+  } else clearInterval(tlTimer);
+  tlUpdate(); wake();
+};
+
+/* ---------- idle fade (S4.10) ---------- */
+function wake(){
+  document.body.classList.remove("idle");
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => document.body.classList.add("idle"), 30000);
+}
+window.addEventListener("mousemove", wake);
+window.addEventListener("keydown", wake);
+window.addEventListener("mousedown", wake);
+
+/* ---------- polling ---------- */
+async function poll(){
   try {
     const r = await fetch("/state");
-    renderState(await r.json());
-  } catch (e) { /* the server is restarting; try again */ }
-  setTimeout(tick, 100); // up to ten times a second
+    if (!r.ok) return;
+    const s = await r.json();
+    const prevYear = state ? state.year : -1;
+    state = s;
+    // S4.7: record ownership every year.
+    if (s.year > prevYear && prevYear >= 0){
+      timeline.push({ year: s.year, own: Uint16Array.from(s.country_of.map(v => v < 0 ? 65535 : v)) });
+      if (timeline.length > 3000) timeline.shift();
+    }
+    // S4.8: remember breakaways (place = the new country's capital region).
+    for (const e of s.events){
+      if (!seenEvents.has(e.id)){
+        seenEvents.add(e.id);
+        if (e.kind === 16 && e.place >= 0){
+          // the parent is the country that owned the region before;
+          // mark every existing country whose capital borders it.
+          for (const c of s.countries){
+            if (c[0] !== e.place &&
+                land.regions[e.place].neighbors.includes(c[0]))
+              breakawayParents.add(c[1]);   // parent keyed by leader people
+          }
+        }
+      }
+    }
+    // HUD
+    $("chipYear").textContent = "year " + s.year;
+    $("chipPop").textContent = "people " + s.people;
+    $("chipFood").textContent = "food " + s.food;
+    const seas = seasonOf(s.tick);
+    $("chipSeason").textContent = "season " + (seas > 1100 ? "summer" : seas > 600 ? "spring/autumn" : "winter");
+    $("chipSave").textContent = s.autosaved_year > 0
+      ? "autosave: year " + s.autosaved_year : "autosave: —";
+    tlUpdate();
+    rebuildDataTextures();
+    if ($("panel").classList.contains("open")) renderPanel();
+  } catch (e){ /* the server hiccuped; keep the last state */ }
 }
 
-async function boot() {
-  const r = await fetch("/land");
-  land = await r.json();
-  drawMap();
-  el("pause").onclick = function() {
-    const on = el("pause").classList.toggle("on");
-    el("pause").textContent = on ? "resume" : "pause";
-    post("/control", JSON.stringify({ paused: on }));
-  };
-  document.querySelectorAll("button[data-speed]").forEach(function(b) {
-    b.onclick = function() {
-      document.querySelectorAll("button[data-speed]").forEach(function(x) { x.classList.remove("on"); });
-      b.classList.add("on");
-      post("/control", JSON.stringify({ speed: parseInt(b.dataset.speed, 10) }));
-    };
-  });
-  tick();
+/* ---------- boot ---------- */
+async function boot(){
+  setEvening(evening);
+  window.addEventListener("resize", () => { resize(); fitView(); });
+  resize();
+  const lr = await fetch("/land");
+  land = await lr.json();
+  // a stable per-map seed for the fine land, derived from the land itself
+  seed = 7;
+  for (const r of land.regions) seed = (seed * 31 + r.kind * 7919 + r.capacity) % 4294967296;
+  buildHeights();
+  buildPaint();
+  if (!initGL()) return;
+  uploadTextures();
+  fitView();
+  await poll();
+  setInterval(poll, 1000);
+  wake();
+  requestAnimationFrame(render);
 }
 boot();
 </script>
