@@ -5,6 +5,8 @@
 use crate::actions::{Action, Choice, REASON_ANGER, REASON_FOLLOW, REASON_LEADER, REASON_MOVE_EARLY, REASON_SAVE_FOOD, REASON_SHARE_FOOD};
 use crate::dials::Dials;
 use crate::feelings::Feelings;
+use crate::events;
+use crate::god;
 use crate::goods;
 use crate::learning::{dial_for, score, Learning, LearningMove, PendingCheck, LEARN_STEP};
 use crate::leaders::{
@@ -148,6 +150,10 @@ pub struct World {
     /// is resistant for good. Saved and hashed.
     pub plague_resistant: Vec<bool>,
     pub ledger: Ledger,
+    /// S5.1: god actions, sorted by week. Saved and hashed.
+    pub god_actions: Vec<god::GodAction>,
+    /// S5.1: how many god actions have been applied already.
+    pub god_done: usize,
 }
 
 /// The fullest wild food a region can hold.
@@ -171,6 +177,161 @@ impl World {
     /// S3.5: the fullest wild food a region can hold, farming included.
     pub fn farm_fullest(&self, i: usize) -> i64 {
         self.capacity_eff(i) * 10 * 12
+    }
+
+    /// S5.1: apply every god action whose week has come. Actions run
+    /// before the normal beats, so seed plus actions give one history.
+    pub fn god_step(&mut self) {
+        while self.god_done < self.god_actions.len()
+            && self.god_actions[self.god_done].week <= self.tick
+        {
+            let a = self.god_actions[self.god_done];
+            self.apply_god(&a);
+            self.god_done += 1;
+        }
+    }
+
+    /// S5.1: one god action, and the event it leaves behind.
+    pub fn apply_god(&mut self, a: &god::GodAction) {
+        let year = self.year() as i64;
+        match a.kind {
+            god::GOD_RAIN => {
+                self.wetness = self.wetness.max(800);
+                let mut fed = 0i64;
+                for i in 0..REGIONS {
+                    if a.region >= 0 && i as i64 != a.region {
+                        continue;
+                    }
+                    if self.land[i].kind == Kind::Water {
+                        continue;
+                    }
+                    let full = self.farm_fullest(i);
+                    self.wild[i] = (self.wild[i] + self.capacity_eff(i) * 4).min(full);
+                    for g in self.groups.iter() {
+                        if g.region == i {
+                            fed += g.band.adults + g.band.children;
+                        }
+                    }
+                }
+                self.events.record(year, a.region, events::EV_GOD_RAIN, fed, -1);
+            }
+            god::GOD_DROUGHT => {
+                self.wetness = self.wetness.min(100);
+                let mut hungry = 0i64;
+                for g in self.groups.iter() {
+                    if a.region < 0 || g.region as i64 == a.region {
+                        hungry += g.band.adults + g.band.children;
+                    }
+                }
+                self.events.record(year, a.region, events::EV_GOD_DROUGHT, hungry, -1);
+            }
+            god::GOD_PLAGUE => {
+                let target = if a.region >= 0 {
+                    a.region as usize
+                } else {
+                    self.crowdedst_region()
+                };
+                let mut dead = 0i64;
+                for g in self.groups.iter_mut() {
+                    if g.region != target || g.band.infected {
+                        continue;
+                    }
+                    g.band.infected = true;
+                    let lost = (g.band.adults / 4).max(1);
+                    g.band.adults -= lost;
+                    dead += lost;
+                }
+                self.events.record(year, target as i64, events::EV_GOD_PLAGUE, dead, -1);
+            }
+            god::GOD_GENIUS => {
+                let p = if a.people >= 0 {
+                    a.people as usize
+                } else {
+                    self.drawn_people(a.kind)
+                };
+                if p < self.skills.len() {
+                    // The first discovery this people has not made yet.
+                    let mut k = -1i64;
+                    for d in 0..knowledge::N {
+                        if !self.made[p][d] {
+                            k = d as i64;
+                            break;
+                        }
+                    }
+                    if k >= 0 {
+                        let d = k as usize;
+                        self.skills[p][d] =
+                            (self.skills[p][d] as i64 + 150).min(1000) as i16;
+                    }
+                    let mut pop = 0i64;
+                    for g in self.groups.iter() {
+                        if g.people_id == p {
+                            pop += g.band.adults + g.band.children;
+                        }
+                    }
+                    self.events.record(year, -1, events::EV_GOD_GENIUS, pop, -1);
+                }
+            }
+            god::GOD_PROPHET => {
+                let p = if a.people >= 0 {
+                    a.people as usize
+                } else {
+                    self.drawn_people(a.kind)
+                };
+                if p < self.dials.len() {
+                    let d = &mut self.dials[p].trust_leader;
+                    d.value = (d.value + 200).clamp(d.min, d.max);
+                    for g in self.groups.iter_mut() {
+                        if g.people_id == p {
+                            g.feelings.hope += 200;
+                            g.feelings.fear -= 100;
+                            g.feelings.clamp();
+                        }
+                    }
+                    let mut pop = 0i64;
+                    for g in self.groups.iter() {
+                        if g.people_id == p {
+                            pop += g.band.adults + g.band.children;
+                        }
+                    }
+                    self.events.record(year, -1, events::EV_GOD_PROPHET, pop, -1);
+                }
+            }
+            _ => {
+                // GOD_SIGN: everyone sees it.
+                let mut all = 0i64;
+                for g in self.groups.iter_mut() {
+                    g.feelings.fear += 150;
+                    g.feelings.hope += 100;
+                    g.feelings.clamp();
+                    all += g.band.adults + g.band.children;
+                }
+                self.events.record(year, -1, events::EV_GOD_SIGN, all, -1);
+            }
+        }
+    }
+
+    /// S5.1: the most crowded region, for a plague with no target.
+    fn crowdedst_region(&self) -> usize {
+        let mut pop = vec![0i64; REGIONS];
+        for g in &self.groups {
+            pop[g.region] += g.band.adults + g.band.children;
+        }
+        let mut best = 0usize;
+        for i in 1..REGIONS {
+            if pop[i] > pop[best] {
+                best = i;
+            }
+        }
+        best
+    }
+
+    /// S5.1: a people picked from the seed, for actions with no target.
+    fn drawn_people(&self, kind: i64) -> usize {
+        if self.names.is_empty() {
+            return 0;
+        }
+        (draw(self.seed, 63, self.tick, kind as u64) % self.names.len() as u64) as usize
     }
 
     /// S3.5: a region is farmable when it is bare grass, or a forest
@@ -447,6 +608,8 @@ impl World {
             country_of: vec![-1; REGIONS],
             plague_resistant: vec![false; homes.len()],
             ledger,
+            god_actions: Vec::new(),
+            god_done: 0,
         }
     }
 
@@ -551,6 +714,8 @@ impl World {
 
     /// One week of the world.
     pub fn step(&mut self) {
+        // S5.1: god actions due this week come first, before any beat.
+        self.god_step();
         // S3.5: the farm state the weekly pass reads — which regions a
         // Farmer group works, their multiplier, and soil wear.
         self.farm_refresh();
@@ -2648,6 +2813,17 @@ impl World {
         // S3.10: plague resistance is part of the history.
         for t in 0..self.plague_resistant.len() {
             h = draw(h, self.plague_resistant[t] as u64, t as u64, 56);
+        }
+        // S5.1: the god actions are part of the history. A world with
+        // no actions hashes exactly as it did before.
+        if !self.god_actions.is_empty() {
+            h = draw(h, self.god_done as u64, u64::MAX, 57);
+            for (ai, a) in self.god_actions.iter().enumerate() {
+                h = draw(h, a.week, ai as u64, 58);
+                h = draw(h, a.kind as u64, ai as u64, 59);
+                h = draw(h, (a.region + 1) as u64, ai as u64, 60);
+                h = draw(h, (a.people + 1) as u64, ai as u64, 61);
+            }
         }
         h
     }

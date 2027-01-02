@@ -25,6 +25,38 @@ pub const EV_BREAKAWAY: i64 = 16;
 pub const EV_REPORT: i64 = 17;
 // S3.10: disease.
 pub const EV_PLAGUE: i64 = 18;
+// S5.1: the god actions.
+pub const EV_GOD_RAIN: i64 = 19;
+pub const EV_GOD_DROUGHT: i64 = 20;
+pub const EV_GOD_PLAGUE: i64 = 21;
+pub const EV_GOD_GENIUS: i64 = 22;
+pub const EV_GOD_PROPHET: i64 = 23;
+pub const EV_GOD_SIGN: i64 = 24;
+
+/// S5.6: a kind important enough to jump to.
+pub fn important(kind: i64) -> bool {
+    matches!(
+        kind,
+        EV_FAMINE
+            | EV_DEATH_SPIKE
+            | EV_LEADER_RISE
+            | EV_LEADER_FALL
+            | EV_DISCOVERY
+            | EV_PEOPLE_SPLIT
+            | EV_PEOPLE_JOIN
+            | EV_WAR
+            | EV_CONQUEST
+            | EV_UNION
+            | EV_BREAKAWAY
+            | EV_PLAGUE
+            | EV_GOD_RAIN
+            | EV_GOD_DROUGHT
+            | EV_GOD_PLAGUE
+            | EV_GOD_GENIUS
+            | EV_GOD_PROPHET
+            | EV_GOD_SIGN
+    )
+}
 
 /// A year total has no single place.
 pub const PLACE_TOTAL: i64 = -1;

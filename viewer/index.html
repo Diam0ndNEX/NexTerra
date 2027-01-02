@@ -122,6 +122,7 @@ body.idle #panel{opacity:.25}
     <button data-tab="leader">leader</button>
     <button data-tab="country">country</button>
     <button data-tab="events">events</button>
+    <button data-tab="powers">powers</button>
   </div>
   <div id="panelBody"></div>
 </div>
@@ -928,6 +929,19 @@ function drawOverlay(){
     octx.ellipse(sx, sy, CW * 0.46 * scale, CH * 0.46 * scale, 0, 0, 7);
     octx.stroke();
   }
+
+  // S5.2: the regions where two split histories differ.
+  if (splitMarks && splitMarks.size){
+    octx.strokeStyle = "#7a1f1f"; octx.lineWidth = 3;
+    octx.setLineDash([6, 4]);
+    for (const i of splitMarks){
+      const [sx, sy] = worldToScreen(...centerOf(i));
+      octx.beginPath();
+      octx.ellipse(sx, sy, CW * 0.5 * scale, CH * 0.5 * scale, 0, 0, 7);
+      octx.stroke();
+    }
+    octx.setLineDash([]);
+  }
   octx.restore();
 }
 
@@ -1035,6 +1049,7 @@ function bar(v, mx, col){
 
 function renderPanel(){
   const b = $("panelBody");
+  if (tab === "powers"){ renderPowers(); return; }
   if (sel == null || !state){ b.innerHTML = "<p class='small'>click a region</p>"; return; }
   const r = land.regions[sel];
   const owner = state.country_of[sel];
@@ -1250,9 +1265,234 @@ async function poll(){
       ? "autosave: year " + s.autosaved_year : "autosave: —";
     tlUpdate();
     rebuildDataTextures();
+    powersPoll(s);
     if ($("panel").classList.contains("open")) renderPanel();
   } catch (e){ /* the server hiccuped; keep the last state */ }
 }
+
+/* ---------- S5: your powers ---------- */
+let storyEvery = 60;                 // seconds between story polls (S5.4)
+let storiesReq = 0;                  // bumps to ask the server for stories
+let lastStorySig = "";
+let lastJumpResult = null, lastFollowResult = null, lastSplitSig = "";
+let splitMarks = new Set();          // S5.2: regions where splits differ
+
+function postControl(obj){
+  return fetch("/control", { method: "POST", body: JSON.stringify(obj) });
+}
+
+function showToast(msg){
+  let t = $("toast");
+  if (!t){
+    t = document.createElement("div");
+    t.id = "toast";
+    t.style.cssText = "position:fixed;left:50%;top:14%;transform:translateX(-50%);" +
+      "background:#2b2117;color:#f0e6d2;padding:10px 16px;border-radius:8px;" +
+      "font:14px Georgia,serif;max-width:70%;z-index:60;" +
+      "box-shadow:0 4px 18px rgba(0,0,0,.4)";
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.style.display = "none"; }, 9000);
+}
+
+function renderPowers(){
+  const b = $("panelBody");
+  const yr = state ? state.year : 0;
+  const wk = (yr + 10) * 52;
+  b.innerHTML = `
+    <h3>your powers</h3>
+    <p class="small">god actions apply at their week; seed plus actions give one history.</p>
+    <div class="kv"><span>god actions applied</span><span>${state ? state.god_count : 0}</span></div>
+    <h3 style="margin-top:10px">act</h3>
+    <div class="row" style="display:flex;gap:4px;flex-wrap:wrap">
+      <select id="pwKind">
+        <option value="rain">rain</option>
+        <option value="drought">drought</option>
+        <option value="plague">plague</option>
+        <option value="genius">genius</option>
+        <option value="prophet">prophet</option>
+        <option value="sign">sign</option>
+      </select>
+      <input id="pwWeek" type="number" value="${wk}" style="width:90px" title="week">
+      <input id="pwRegion" type="number" value="-1" style="width:60px" title="region (-1 = anywhere)">
+      <input id="pwPeople" type="number" value="-1" style="width:60px" title="people (-1 = anyone)">
+      <button id="pwAct">act</button>
+    </div>
+    <h3 style="margin-top:10px">follow</h3>
+    <div class="row" style="display:flex;gap:4px">
+      <select id="pwFollowType">
+        <option value="people">people</option>
+        <option value="place">place</option>
+        <option value="country">country</option>
+        <option value="grudge">grudge</option>
+      </select>
+      <input id="pwFollowId" type="number" value="0" style="width:70px">
+      <button id="pwFollow">follow</button>
+    </div>
+    <p class="small" id="pwFollowOut"></p>
+    <h3 style="margin-top:10px">jump ahead</h3>
+    <div class="row" style="display:flex;gap:4px">
+      <input id="pwJumpYears" type="number" value="50" style="width:80px" title="years">
+      <button id="pwJump">jump until something important</button>
+    </div>
+    <p class="small" id="pwJumpOut"></p>
+    <h3 style="margin-top:10px">split time</h3>
+    <div class="row" style="display:flex;gap:4px;flex-wrap:wrap">
+      <input id="pwSplitYears" type="number" value="50" style="width:80px" title="years ahead">
+      <select id="pwSplitKind">
+        <option value="">(no action)</option>
+        <option value="rain">rain</option>
+        <option value="drought">drought</option>
+        <option value="plague">plague</option>
+        <option value="genius">genius</option>
+        <option value="prophet">prophet</option>
+        <option value="sign">sign</option>
+      </select>
+      <button id="pwSplit">compare two histories</button>
+    </div>
+    <p class="small" id="pwSplitOut"></p>
+    <h3 style="margin-top:10px">stories</h3>
+    <div class="row" style="display:flex;gap:6px;align-items:center">
+      <input id="pwStoryEvery" type="range" min="10" max="300" step="10" value="${storyEvery}">
+      <span class="small">every <span id="pwStoryEveryLbl">${storyEvery}</span>s</span>
+    </div>
+    <div id="pwStories"><p class="small">waiting for stories…</p></div>`;
+  $("pwAct").onclick = () => {
+    const wk2 = Number($("pwWeek").value) || 0;
+    postControl({ god: {
+      week: wk2,
+      kind: $("pwKind").value,
+      region: Number($("pwRegion").value),
+      people: Number($("pwPeople").value),
+    }}).then(() => showToast("the god heard you; it will act at week " + wk2));
+  };
+  $("pwFollow").onclick = () => {
+    postControl({ follow: $("pwFollowType").value + ":" + $("pwFollowId").value })
+      .then(() => { $("pwFollowOut").textContent = "asking…"; });
+  };
+  $("pwJump").onclick = () => {
+    postControl({ jump: Number($("pwJumpYears").value) || 50 })
+      .then(() => { $("pwJumpOut").textContent = "jumping…"; });
+  };
+  $("pwSplit").onclick = () => {
+    const kind = $("pwSplitKind").value;
+    const req = { split: {
+      years: Number($("pwSplitYears").value) || 50,
+      gods: kind ? [{ week: ((state ? state.year : 0) + 10) * 52,
+                      kind: kind, region: -1, people: -1 }] : [],
+    }};
+    postControl(req).then(() => { $("pwSplitOut").textContent = "running two histories…"; });
+  };
+  $("pwStoryEvery").oninput = () => {
+    storyEvery = Number($("pwStoryEvery").value);
+    $("pwStoryEveryLbl").textContent = String(storyEvery);
+    try { localStorage.setItem("nexterra.storyEvery", String(storyEvery)); } catch (e){}
+  };
+}
+
+/* S5.4: a story moment: slow down, move the map, two sentences. */
+function storyMoment(st){
+  postControl({ speed: 1 });
+  if (st.place >= 0 && land){
+    const c = centerOf(st.place);
+    scale = Math.max(scale, 1.6);
+    panX = cvW / 2 - c[0] * scale;
+    panY = cvH / 2 - c[1] * scale;
+    overlayDirty = true;
+  }
+  let m = $("storyMoment");
+  if (!m){
+    m = document.createElement("div");
+    m.id = "storyMoment";
+    m.style.cssText = "position:fixed;left:50%;bottom:12%;transform:translateX(-50%);" +
+      "background:#f5ecd7;color:#2b2117;border:2px solid #7a5c2e;padding:14px 18px;" +
+      "border-radius:10px;font:15px Georgia,serif;max-width:640px;z-index:70;" +
+      "box-shadow:0 6px 24px rgba(0,0,0,.5)";
+    document.body.appendChild(m);
+  }
+  m.innerHTML = `<div style="font-weight:bold;margin-bottom:6px">a story worth slowing for</div>
+    <div style="margin-bottom:4px">${st.s1}</div>
+    <div style="margin-bottom:10px">${st.s2}</div>
+    <button id="smWatch" style="font:13px serif;padding:4px 10px">watch the world again</button>`;
+  m.style.display = "block";
+  const dismiss = () => {
+    m.style.display = "none";
+    postControl({ speed: 2 });
+  };
+  $("smWatch").onclick = dismiss;
+  clearTimeout(m._timer);
+  m._timer = setTimeout(dismiss, 30000);
+}
+
+function renderStories(list){
+  const d = $("pwStories");
+  if (!d) return;
+  d.innerHTML = list.map(x =>
+    `<div style="margin:6px 0;padding:6px;border-left:3px solid #7a5c2e">
+      <span class="small">year ${x.year} · region ${x.place}</span>
+      <div>${x.s1}</div><div>${x.s2}</div></div>`).join("");
+}
+
+/* S5: react to what the server answered. */
+function powersPoll(s){
+  if (s.jump_result && s.jump_result !== lastJumpResult){
+    lastJumpResult = s.jump_result;
+    showToast(s.jump_result);
+    if (tab === "powers" && $("pwJumpOut"))
+      $("pwJumpOut").textContent = s.jump_result;
+  }
+  if (s.follow_result && s.follow_result !== lastFollowResult){
+    lastFollowResult = s.follow_result;
+    showToast(s.follow_result);
+    if ($("pwFollowOut")) $("pwFollowOut").textContent = s.follow_result;
+  }
+  if (s.split_result){
+    const sig = s.split_result.control_hash + ":" + s.split_result.action_hash;
+    if (sig !== lastSplitSig){
+      lastSplitSig = sig;
+      const r = s.split_result;
+      splitMarks = new Set(r.diffs.map(d => d[0]));
+      overlayDirty = true;
+      const msg = r.identical
+        ? "both histories stayed identical — the action changed nothing"
+        : "histories differ: " + r.diffs.length + " regions" +
+          (r.diffs[0] ? " (top: region " + r.diffs[0][0] + " " + r.diffs[0][1] + " → " + r.diffs[0][2] + ")" : "");
+      showToast(msg);
+      if ($("pwSplitOut")){
+        $("pwSplitOut").innerHTML = r.identical
+          ? "identical: " + r.control_hash.toString(16)
+          : "different. regions:<br>" +
+            r.diffs.map(d => "region " + d[0] + ": " + d[1] + " → " + d[2]).join("<br>");
+      }
+    }
+  }
+  // S5.4: story moments.
+  if (s.stories && s.stories.length){
+    const sig = s.stories.map(x => x.kind + ":" + x.year + ":" + x.place).join("|");
+    if (sig !== lastStorySig){
+      lastStorySig = sig;
+      renderStories(s.stories);
+      storyMoment(s.stories[0]);
+    }
+  }
+}
+
+/* S5.4: poll for stories at the user's frequency. */
+function storyLoop(){
+  setTimeout(() => {
+    storiesReq += 1;
+    postControl({ stories: storiesReq });
+    storyLoop();
+  }, storyEvery * 1000);
+}
+try {
+  const se = localStorage.getItem("nexterra.storyEvery");
+  if (se) storyEvery = Math.max(10, Math.min(300, Number(se) || 60));
+} catch (e){}
+storyLoop();
 
 /* ---------- boot ---------- */
 async function boot(){
@@ -1270,6 +1510,7 @@ async function boot(){
   uploadTextures();
   fitView();
   await poll();
+  postControl({ stories: ++storiesReq });
   setInterval(poll, 1000);
   wake();
   requestAnimationFrame(render);

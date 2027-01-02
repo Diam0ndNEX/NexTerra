@@ -59,3 +59,36 @@
 S3.9 (2027-01-01): peoples change - groups apart 40 years from their own people become a new people (copied dials/skills/made, own name, no leader); minorities in mixed regions blend into the majority after 30 years or harden (braver, less obedient, less trusting) when hungry. Group rows grew two columns (apart_years, blend_years), save format 14, event kinds 11 (split) and 12 (join); home_contact widened to u64 so 64 peoples fit. 5 tests green.
 - S3.7/S3.8/S3.10/S3.11 (2027-01-02): war, countries, disease, survey - monthly war_step (strength = soldiers x morale x knowledge x terrain; march food cost = cost x 2 x adults / 100; ends on hunger, losses, war debt or courage below 300; ten-year cooldown, debts and cooldowns saved); countries (control = 16 per route-cost point from the capital; a far hungry region breaks away below 600 control; governors above 800 control report late or false, steal and can rebel; union at route cost <= 8; conquest by exhaustion; saved); yearly disease in crowded hungry places, spreading along routes at cost <= 4, survivors resistant (saved); survey_stats plus `nexterra survey --worlds N --years N` (one thread per world, table out). Save format 15, event kinds 13-18, memory kinds 5-6; load validates memory kind <= 6 and exempts EV_WAR/EV_REPORT/EV_UNION causes (people/country indices). Country constants rescaled to the measured route-cost scale (max 48): CONTROL_PER_COST 16, BREAKAWAY_AT 600, GOVERN_AT 800. Tests s3_war.rs, s3_countries.rs, s3_disease.rs, s3_survey.rs (18/18 green); full suite 30/30, check.sh ALL PASS, same.sh SAME HISTORY, fingerprints regenerated. Speed 1347 t/s hot; A/B on the same hot machine measures the S3.9 code at 1423, so the new beats cost ~5% and the rest is thermal.
 - S4.1-S4.10 (2027-01-02): the painted atlas - viewer/index.html rewritten on WebGL2, the core does not change (fingerprints survive: same.sh SAME HISTORY). Fine land from the same seed: heightfield, coast inks, rivers downhill, forests; borders darken on ridges and coasts (S4.1). One paint-once 2400x1500 canvas texture handed to WebGL (S4.2). A second R16UI texture holds the region number of every pixel and a 500-entry colour table paints owners; one entry change recolours (S4.3). Two zoom levels blend (world: numbers, capitals, ruins, trade arrows; region: roads, villages, one glyph per 300 people), culled to the viewport (S4.4). Names avoid each other and scale with country size (S4.5). Sliding panels: region, people, leader, country, events; layers food/peoples/loyalty/disease with patterns and colours (S4.6). Timeline keeps yearly ownership and scrubs (S4.7). Banners from shapes and colours; a breakaway marks its parent's banner (S4.8). Seasons, drought tint, winter, burned ground and cleared-field scars (S4.9). Laptop care: 60 fps with a frame EMA, half rate when the tab is hidden, HUD and panels dim after 30 s idle, evening mode, autosave to a temp file then rename - every 100 world years instead of 5 wall-clock minutes, so a paused world writes nothing and a full-speed world writes far more often than the spec asks (S4.10). serve.rs: the snapshot carries names, countries, ownership, land state, resistance and the autosave year; a new test parses the whole /state JSON - which found two JSON bugs: the leaders section emitted an extra brace since S2.9 and never parsed in a browser, and the new autosaved_year section left a stray bracket in the tail. Both fixed; /state is now valid JSON (tested).
+
+## Stage 5 — Your powers (done)
+
+- S5.1 God actions: `crates/core/src/god.rs` (rain, drought, plague,
+  genius, prophet, sign). Actions are saved with their week
+  (`god {count} {done}` section, save format 16), applied at the week
+  boundary before the normal beats, and hashed (tags 57–61), so seed
+  plus actions always give one history. Events 19–24 record them.
+- S5.2 Split time: `nexterra split` runs two copies from the same week
+  on two cores (std::thread::scope), with and without the actions, and
+  prints the region differences; `--pairs N` runs N more random-action
+  pairs in the background. The viewer's powers tab does the same over
+  the wire and marks the differing regions on the map.
+- S5.3 Story finder: `crates/core/src/stories.rs` — six patterns over
+  the event log (rise and fall, betrayal, underdog win, revenge, last
+  of a people, long friendship), scored by the human cost near the
+  place (blood_cost), hardship, and a capped rarity term. One story
+  per kind per place; substance gates (wars of 5+ losses, real places).
+- S5.4 Story moments: the viewer polls for stories at a user-set
+  frequency (slider, localStorage); a new top story slows the world,
+  moves the map to its place, and shows two sentences. Story
+  computation runs on a worker thread (find_stories is O(E^2) and
+  would otherwise stop the world while it runs).
+- S5.5 Follow: `POST /control {"follow":"people:3"}` answers with the
+  three newest events at that people's home (or place, country, or
+  grudge). The powers tab has the form.
+- S5.6 Jump ahead: `nexterra jump` and the viewer's jump button step
+  until an important event (events::important covers famines, deaths,
+  leaders, discoveries, splits, joins, wars, conquests, unions,
+  breakaways, plagues and the six god actions).
+- Tests: s5_god, s5_stories, s5_split (core), t9_stage5 (cli),
+  the_stage_five_requests_parse (serve). Stage-1 behaviour unchanged;
+  the save format moved to 16 and the fingerprints were re-saved.

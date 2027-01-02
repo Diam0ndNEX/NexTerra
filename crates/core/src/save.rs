@@ -9,6 +9,7 @@ use std::path::Path;
 use crate::actions::{Action, Choice};
 use crate::dials::Dials;
 use crate::events::{Event, EventLog, EV_REPORT, EV_UNION, EV_WAR};
+use crate::god;
 use crate::feelings::Feelings;
 use crate::group::{Group, Work};
 use crate::land::REGIONS;
@@ -20,7 +21,7 @@ use crate::knowledge;
 use crate::people::Band;
 use crate::world::World;
 
-pub const HEADER: &str = "nexterra 15";
+pub const HEADER: &str = "nexterra 16";
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "bad save file")
@@ -240,6 +241,15 @@ pub fn save(w: &World, path: &Path) -> io::Result<()> {
     out.push_str(&format!("{}\n", w.plague_resistant.len()));
     for v in &w.plague_resistant {
         out.push_str(&format!("{}\n", *v as i64));
+    }
+    // S5.1: the god actions, then how many have been applied. The
+    // count line comes first so a load knows how many to read.
+    out.push_str(&format!("god {} {}\n", w.god_actions.len(), w.god_done));
+    for a in &w.god_actions {
+        out.push_str(&format!(
+            "god {} {} {} {}\n",
+            a.week, a.kind, a.region, a.people
+        ));
     }
     out.push_str(&format!("{}\n", w.events.next_id));
     for e in &w.events.events {
@@ -710,6 +720,39 @@ pub fn load(path: &Path) -> io::Result<World> {
         plague_resistant.push(false);
     }
     w.plague_resistant = plague_resistant;
+    // S5.1: the god actions and how many have been applied. The count
+    // line comes first, matching the save layout.
+    let gc = cols(lines.next(), 3)?;
+    if gc[0] != "god" {
+        return Err(invalid());
+    }
+    let n_god = gc[1].parse::<usize>().map_err(|_| invalid())?;
+    let god_done = gc[2].parse::<usize>().map_err(|_| invalid())?;
+    if god_done > n_god {
+        return Err(invalid());
+    }
+    let mut god_actions: Vec<god::GodAction> = Vec::with_capacity(n_god);
+    for _ in 0..n_god {
+        let c = cols(lines.next(), 5)?;
+        if c[0] != "god" {
+            return Err(invalid());
+        }
+        let week = c[1].parse::<u64>().map_err(|_| invalid())?;
+        let kind = c[2].parse::<i64>().map_err(|_| invalid())?;
+        let region = c[3].parse::<i64>().map_err(|_| invalid())?;
+        let people = c[4].parse::<i64>().map_err(|_| invalid())?;
+        if kind < 1
+            || kind > god::GOD_N
+            || region < -1
+            || region >= REGIONS as i64
+            || people < -1
+        {
+            return Err(invalid());
+        }
+        god_actions.push(god::GodAction { week, kind, region, people });
+    }
+    w.god_actions = god_actions;
+    w.god_done = god_done;
     // The event log: the next permanent id, then one line per event.
     let next_id = parse_i64(cols(lines.next(), 1)?[0])?;
     if next_id < 0 {
@@ -737,7 +780,7 @@ pub fn load(path: &Path) -> io::Result<World> {
             || e.place < -1
             || (e.place != -1 && e.place >= REGIONS as i64)
             || e.kind < 1
-            || e.kind > 18
+            || e.kind > 24
             || e.size < 0
             || e.cause < -1
             // A war names its attacker, a report names its governor,

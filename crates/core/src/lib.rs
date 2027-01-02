@@ -17,3 +17,5 @@ pub mod knowledge;
 pub mod names;
 pub mod routes;
 pub mod save;
+pub mod god;
+pub mod stories;

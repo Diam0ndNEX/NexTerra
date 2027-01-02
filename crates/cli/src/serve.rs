@@ -17,12 +17,61 @@ const VIEWER_HTML: &str = include_str!("../../../viewer/index.html");
 
 /// What the pause and speed buttons set. The world thread reads it,
 /// the HTTP thread writes it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Control {
     pub paused: bool,
     pub speed: i64,
     /// S4.10: the year of the newest autosave, for the page to show.
     pub autosaved_year: i64,
+    /// S5.1: god actions the page queued; the world thread drains them.
+    pub god: Vec<nexterra_core::god::GodAction>,
+    /// S5.6: jump request (years ahead), cleared when served.
+    pub jump_request: Option<u64>,
+    pub jump_result: Option<String>,
+    /// S5.5: follow request ("people:P", "place:R", "country:C",
+    /// "grudge:R"), cleared when served.
+    pub follow_request: Option<String>,
+    pub follow_result: Option<String>,
+    /// S5.4: bump to ask the world thread for new stories.
+    pub stories_request: u64,
+    pub stories_result: Vec<StorySnap>,
+    /// S5.4: a stories computation is running on a worker thread.
+    pub stories_busy: bool,
+    /// S5.2: split request (years ahead plus god actions).
+    pub split_request: Option<SplitReq>,
+    pub split_result: Option<SplitSnap>,
+}
+
+/// S5.2: a split-time request: run N more years with and without the
+/// given god actions, then compare.
+#[derive(Clone, Debug)]
+pub struct SplitReq {
+    pub years: u64,
+    pub gods: Vec<nexterra_core::god::GodAction>,
+}
+
+/// One story, as the page sees it: two sentences and where it happened.
+#[derive(Clone, Debug)]
+pub struct StorySnap {
+    pub kind: i64,
+    pub year: i64,
+    pub place: i64,
+    pub size: i64,
+    pub score: i64,
+    pub s1: String,
+    pub s2: String,
+}
+
+/// S5.2: the result of a split comparison.
+#[derive(Clone, Debug)]
+pub struct SplitSnap {
+    pub identical: bool,
+    pub control_hash: u64,
+    pub action_hash: u64,
+    pub events_control: usize,
+    pub events_action: usize,
+    /// Regions that differ: [region, control population, action population].
+    pub diffs: Vec<[i64; 3]>,
 }
 
 /// One group, as the page sees it.
@@ -92,6 +141,16 @@ pub struct Snapshot {
     pub resistant: Vec<bool>,
     /// S4.10: the year of the newest autosave (0 = never).
     pub autosaved_year: i64,
+    /// S5.1: how many god actions have been applied.
+    pub god_count: usize,
+    /// S5.4: the newest stories, for the page to show.
+    pub stories: Vec<StorySnap>,
+    /// S5.6: the result of the newest jump, if any.
+    pub jump_result: Option<String>,
+    /// S5.5: the result of the newest follow, if any.
+    pub follow_result: Option<String>,
+    /// S5.2: the result of the newest split comparison, if any.
+    pub split_result: Option<SplitSnap>,
 }
 
 /// The newest events the page keeps: twenty.
@@ -201,6 +260,11 @@ pub fn snapshot(w: &World) -> Snapshot {
         names: w.names.clone(),
         resistant: w.plague_resistant.clone(),
         autosaved_year: 0,
+        god_count: w.god_done,
+        stories: Vec::new(),
+        jump_result: None,
+        follow_result: None,
+        split_result: None,
     }
 }
 
@@ -391,8 +455,289 @@ pub fn json_state(s: &Snapshot) -> String {
         out.push_str(if *v { "1" } else { "0" });
     }
     out.push_str(&format!("],\"autosaved_year\":{}", s.autosaved_year));
+    out.push_str(&format!(",\"god_count\":{}", s.god_count));
+    out.push_str(&format!(
+        ",\"jump_result\":{}",
+        match &s.jump_result {
+            Some(t) => format!("\"{}\"", jesc(t)),
+            None => "null".to_string(),
+        }
+    ));
+    out.push_str(&format!(
+        ",\"follow_result\":{}",
+        match &s.follow_result {
+            Some(t) => format!("\"{}\"", jesc(t)),
+            None => "null".to_string(),
+        }
+    ));
+    out.push_str(&format!(
+        ",\"split_result\":{}",
+        match &s.split_result {
+            None => "null".to_string(),
+            Some(r) => format!(
+                "{{\"identical\":{},\"control_hash\":\"{:016x}\",\"action_hash\":\"{:016x}\",\"events_control\":{},\"events_action\":{},\"diffs\":[{}]}}",
+                r.identical,
+                r.control_hash,
+                r.action_hash,
+                r.events_control,
+                r.events_action,
+                r.diffs
+                    .iter()
+                    .map(|d| format!("[{}, {}, {}]", d[0], d[1], d[2]))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    ));
+    out.push_str(&format!(
+        ",\"stories\":[{}]",
+        s.stories
+            .iter()
+            .map(|st| format!(
+                "{{\"kind\":{},\"year\":{},\"place\":{},\"size\":{},\"score\":{},\"s1\":\"{}\",\"s2\":\"{}\"}}",
+                st.kind,
+                st.year,
+                st.place,
+                st.size,
+                st.score,
+                jesc(&st.s1),
+                jesc(&st.s2)
+            ))
+            .collect::<Vec<_>>()
+            .join(",")
+    ));
     out.push_str("}");
     out
+}
+
+/// Escape a string for JSON.
+fn jesc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// The value of "key" in a small JSON body: a number, a quoted string,
+/// or a nested object. None when absent.
+fn json_field(body: &str, key: &str) -> Option<String> {
+    let i = body.find(&format!("\"{}\"", key))? + key.len() + 3;
+    let rest = body[i..].trim_start();
+    if let Some(r) = rest.strip_prefix('{') {
+        let mut depth = 1;
+        let mut end = 0;
+        for (j, ch) in r.char_indices() {
+            if ch == '{' {
+                depth += 1;
+            }
+            if ch == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    end = j;
+                    break;
+                }
+            }
+        }
+        return Some(r[..end].to_string());
+    }
+    if let Some(r) = rest.strip_prefix('"') {
+        let end = r.find('"')?;
+        return Some(r[..end].to_string());
+    }
+    let end = rest
+        .find(|c: char| c == ',' || c == '}')
+        .unwrap_or(rest.len());
+    Some(rest[..end].trim().to_string())
+}
+
+/// S5: handle one round of page requests: queue god actions, jump
+/// ahead, follow a thread, refresh stories, run a split comparison.
+fn serve_requests(w: &mut World, wctrl: &Arc<Mutex<Control>>, last_stories: &mut u64) {
+    // God actions: queue them, sorted, so god_step applies in order.
+    let mut new_gods: Vec<nexterra_core::god::GodAction> = Vec::new();
+    {
+        let mut c = wctrl.lock().unwrap();
+        if !c.god.is_empty() {
+            new_gods = c.god.clone();
+            c.god.clear();
+        }
+    }
+    if !new_gods.is_empty() {
+        new_gods.sort_by_key(|a| a.week);
+        for a in new_gods {
+            let pos = w.god_actions.partition_point(|x| x.week <= a.week);
+            w.god_actions.insert(pos, a.clone());
+            if pos < w.god_done && a.week <= w.tick {
+                // Too late for the queue: it already happened.
+                w.apply_god(&a);
+            }
+        }
+    }
+    // S5.6: jump ahead until something important happens.
+    let jump = { wctrl.lock().unwrap().jump_request.take() };
+    if let Some(years) = jump {
+        let n0 = w.events.events.len();
+        let start_year = w.year();
+        let mut found = format!("nothing important in {} years", years);
+        let mut jumped = false;
+        while !jumped && (w.year() as u64) < start_year + years {
+            w.step();
+            if w.events.events.len() > n0 {
+                for e in &w.events.events[n0..] {
+                    if nexterra_core::events::important(e.kind) {
+                        found = format!(
+                            "jumped {} years to year {}: event {} kind {} at place {} size {}",
+                            w.year() - start_year,
+                            w.year(),
+                            e.id,
+                            e.kind,
+                            e.place,
+                            e.size
+                        );
+                        jumped = true;
+                        break;
+                    }
+                }
+            }
+        }
+        wctrl.lock().unwrap().jump_result = Some(found);
+    }
+    // S5.5: follow a family, people, city or grudge.
+    let follow = { wctrl.lock().unwrap().follow_request.take() };
+    if let Some(req) = follow {
+        let msg = follow_message(w, &req);
+        wctrl.lock().unwrap().follow_result = Some(msg);
+    }
+    // S5.4: stories are recomputed only when the page asks, and on a
+    // worker thread: find_stories is O(E^2) and would otherwise stop
+    // the world while it runs.
+    let want = wctrl.lock().unwrap().stories_request;
+    let busy = wctrl.lock().unwrap().stories_busy;
+    if want != *last_stories && !busy {
+        *last_stories = want;
+        wctrl.lock().unwrap().stories_busy = true;
+        let wc = wctrl.clone();
+        let wclone = w.clone();
+        std::thread::spawn(move || {
+            let found = nexterra_core::stories::find_stories(&wclone);
+            let mut snaps = Vec::new();
+            for st in found.iter().take(10) {
+                snaps.push(StorySnap {
+                    kind: st.kind,
+                    year: st.year,
+                    place: st.place,
+                    size: st.size,
+                    score: st.score,
+                    s1: st.sentences[0].clone(),
+                    s2: st.sentences[1].clone(),
+                });
+            }
+            let mut c = wc.lock().unwrap();
+            c.stories_result = snaps;
+            c.stories_busy = false;
+        });
+    }
+    // S5.2: split time: two copies from this week, on two cores.
+    let split = { wctrl.lock().unwrap().split_request.take() };
+    if let Some(req) = split {
+        let mut a = w.clone();
+        let mut b = w.clone();
+        b.god_actions = req.gods.clone();
+        let weeks = req.years.saturating_mul(52);
+        let (ha, a, hb, b) = std::thread::scope(|s| {
+            let ta = s.spawn(move || {
+                for _ in 0..weeks {
+                    a.step();
+                }
+                a
+            });
+            let tb = s.spawn(move || {
+                for _ in 0..weeks {
+                    b.step();
+                }
+                b
+            });
+            let a = ta.join().unwrap();
+            let b = tb.join().unwrap();
+            (a.hash(), a, b.hash(), b)
+        });
+        let pa = region_pop(&a);
+        let pb = region_pop(&b);
+        let mut diffs: Vec<[i64; 3]> = Vec::new();
+        for i in 0..pa.len() {
+            if pa[i] != pb[i] {
+                diffs.push([i as i64, pa[i], pb[i]]);
+            }
+        }
+        diffs.sort_by_key(|d| -((d[1] - d[2]).abs()));
+        diffs.truncate(10);
+        let res = SplitSnap {
+            identical: ha == hb,
+            control_hash: ha,
+            action_hash: hb,
+            events_control: a.events.events.len(),
+            events_action: b.events.events.len(),
+            diffs,
+        };
+        wctrl.lock().unwrap().split_result = Some(res);
+    }
+}
+
+/// S5.5: a message about what happened to the thing you follow.
+fn follow_message(w: &World, req: &str) -> String {
+    let (what, place, want_war) = match req.split_once(':') {
+        Some(("people", p)) => {
+            let pid = p.parse::<i64>().unwrap_or(-1);
+            let mut region = -1i64;
+            for g in &w.groups {
+                if g.people_id as i64 == pid {
+                    region = g.region as i64;
+                    break;
+                }
+            }
+            ("your people", region, false)
+        }
+        Some(("place", p)) => ("your place", p.parse().unwrap_or(-1), false),
+        Some(("country", cc)) => {
+            let cid = cc.parse::<i64>().unwrap_or(-1);
+            let cap = usize::try_from(cid)
+                .ok()
+                .and_then(|i| w.countries.get(i).map(|c| c.capital as i64))
+                .unwrap_or(-1);
+            ("your country", cap, false)
+        }
+        Some(("grudge", p)) => ("your grudge", p.parse().unwrap_or(-1), true),
+        _ => ("that", -1, false),
+    };
+    if place < 0 {
+        return format!("Nothing about {} to report yet.", what);
+    }
+    let mut recent: Vec<String> = Vec::new();
+    for e in w.events.events.iter().rev() {
+        if e.place != place {
+            continue;
+        }
+        if want_war
+            && e.kind != nexterra_core::events::EV_WAR
+            && e.kind != nexterra_core::events::EV_DEATH_SPIKE
+        {
+            continue;
+        }
+        recent.push(format!("year {}: kind {} size {}", e.year, e.kind, e.size));
+        if recent.len() == 3 {
+            break;
+        }
+    }
+    if recent.is_empty() {
+        return format!("Nothing has happened at {} recently.", what);
+    }
+    format!("Following {}: {}", what, recent.join("; "))
+}
+
+/// The population of every region, for the split comparison.
+fn region_pop(w: &World) -> Vec<i64> {
+    let mut pop = vec![0i64; nexterra_core::land::REGIONS];
+    for g in &w.groups {
+        pop[g.region] += g.band.adults + g.band.children + g.band.old;
+    }
+    pop
 }
 
 /// One request, answered. Pure enough to test: the listener stays thin.
@@ -434,6 +779,64 @@ pub fn handle(
                     control.speed = sp;
                 }
             }
+            // S5: god actions, jump, follow, stories and split requests.
+            if let Some(g) = json_field(body, "god") {
+                let week = json_field(&g, "week").and_then(|v| v.parse::<u64>().ok());
+                let kind =
+                    json_field(&g, "kind").and_then(|k| nexterra_core::god::kind_from_name(&k));
+                let region = json_field(&g, "region")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(-1);
+                let people = json_field(&g, "people")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(-1);
+                if let (Some(week), Some(kind)) = (week, kind) {
+                    control.god.push(nexterra_core::god::GodAction {
+                        week,
+                        kind,
+                        region,
+                        people,
+                    });
+                }
+            }
+            if let Some(j) = json_field(body, "jump").and_then(|v| v.parse::<u64>().ok()) {
+                control.jump_request = Some(j);
+                control.jump_result = None;
+            }
+            if let Some(f) = json_field(body, "follow") {
+                control.follow_request = Some(f);
+                control.follow_result = None;
+            }
+            if let Some(sr) = json_field(body, "stories").and_then(|v| v.parse::<u64>().ok()) {
+                control.stories_request = sr;
+            }
+            if let Some(sp) = json_field(body, "split") {
+                let years = json_field(&sp, "years")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(50);
+                let mut gods = Vec::new();
+                if let Some(g) = json_field(&sp, "god") {
+                    let week = json_field(&g, "week").and_then(|v| v.parse::<u64>().ok());
+                    let kind =
+                        json_field(&g, "kind").and_then(|k| nexterra_core::god::kind_from_name(&k));
+                    let region = json_field(&g, "region")
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .unwrap_or(-1);
+                    let people = json_field(&g, "people")
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .unwrap_or(-1);
+                    if let (Some(week), Some(kind)) = (week, kind) {
+                        gods.push(nexterra_core::god::GodAction {
+                            week,
+                            kind,
+                            region,
+                            people,
+                        });
+                    }
+                }
+                control.split_request = Some(SplitReq { years, gods });
+                control.split_result = None;
+            }
             (200, "application/json", "{\"ok\":true}".to_string())
         }
         _ => (404, "text/plain", "not found".to_string()),
@@ -461,7 +864,12 @@ fn find_seq(buf: &[u8], seq: &[u8]) -> Option<usize> {
     buf.windows(seq.len()).position(|w| w == seq)
 }
 
-fn serve_conn(mut s: TcpStream, land: &str, snap: &Arc<Mutex<Snapshot>>, ctrl: &Arc<Mutex<Control>>) {
+fn serve_conn(
+    mut s: TcpStream,
+    land: &str,
+    snap: &Arc<Mutex<Snapshot>>,
+    ctrl: &Arc<Mutex<Control>>,
+) {
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
     let header_end = loop {
@@ -521,7 +929,21 @@ fn serve_conn(mut s: TcpStream, land: &str, snap: &Arc<Mutex<Snapshot>>, ctrl: &
 
 /// Run the world and the server. Blocks until the process is killed.
 pub fn run(seed: u64, port: u16, lan: bool) {
-    let control = Arc::new(Mutex::new(Control { paused: false, speed: 1, autosaved_year: 0 }));
+    let control = Arc::new(Mutex::new(Control {
+        paused: false,
+        speed: 1,
+        autosaved_year: 0,
+        god: Vec::new(),
+        jump_request: None,
+        jump_result: None,
+        follow_request: None,
+        follow_result: None,
+        stories_request: 0,
+        stories_result: Vec::new(),
+        stories_busy: false,
+        split_request: None,
+        split_result: None,
+    }));
     let start = World::new(seed);
     let snap: Arc<Mutex<Snapshot>> = Arc::new(Mutex::new(snapshot(&start)));
     let land = json_land(seed);
@@ -530,9 +952,12 @@ pub fn run(seed: u64, port: u16, lan: bool) {
     let wctrl = control.clone();
     let wsnap = snap.clone();
     let mut last_auto = std::time::Instant::now();
+    let mut last_stories = 0u64;
     thread::spawn(move || {
         let mut w = World::new(seed);
         loop {
+            // S5: serve page requests before stepping.
+            serve_requests(&mut w, &wctrl, &mut last_stories);
             let (paused, speed) = {
                 let c = wctrl.lock().unwrap();
                 (c.paused, c.speed)
@@ -549,7 +974,14 @@ pub fn run(seed: u64, port: u16, lan: bool) {
             }
             if w.tick % 4 == 0 {
                 let mut s = snapshot(&w);
-                s.autosaved_year = wctrl.lock().unwrap().autosaved_year;
+                {
+                    let c = wctrl.lock().unwrap();
+                    s.autosaved_year = c.autosaved_year;
+                    s.stories = c.stories_result.clone();
+                    s.jump_result = c.jump_result.clone();
+                    s.follow_result = c.follow_result.clone();
+                    s.split_result = c.split_result.clone();
+                }
                 *wsnap.lock().unwrap() = s;
             }
             // S4.10: autosave every five minutes: a new file, then a rename.
@@ -622,7 +1054,21 @@ mod tests {
         let w = test_world();
         let s = snapshot(&w);
         let land = json_land(1);
-        let mut control = Control { paused: false, speed: 1, autosaved_year: 0 };
+        let mut control = Control {
+            paused: false,
+            speed: 1,
+            autosaved_year: 0,
+            god: Vec::new(),
+            jump_request: None,
+            jump_result: None,
+            follow_request: None,
+            follow_result: None,
+            stories_request: 0,
+            stories_result: Vec::new(),
+            stories_busy: false,
+            split_request: None,
+            split_result: None,
+        };
         let (status, ctype, body) = handle("GET", "/", "", &land, &s, &mut control);
         assert_eq!(status, 200);
         assert_eq!(ctype, "text/html");
@@ -648,11 +1094,65 @@ mod tests {
     }
 
     #[test]
+    fn the_stage_five_requests_parse() {
+        let w = test_world();
+        let s = snapshot(&w);
+        let land = json_land(1);
+        let mut control = Control {
+            paused: false,
+            speed: 1,
+            autosaved_year: 0,
+            god: Vec::new(),
+            jump_request: None,
+            jump_result: None,
+            follow_request: None,
+            follow_result: None,
+            stories_request: 0,
+            stories_result: Vec::new(),
+            stories_busy: false,
+            split_request: None,
+            split_result: None,
+        };
+        let (status, _, _) = handle(
+            "POST",
+            "/control",
+            "{\"god\":{\"week\":100,\"kind\":\"rain\",\"region\":-1,\"people\":-1},\"jump\":50,\"follow\":\"people:3\",\"stories\":2,\"split\":{\"years\":30,\"god\":{\"week\":120,\"kind\":\"plague\"}}}",
+            &land,
+            &s,
+            &mut control,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(control.god.len(), 1);
+        assert_eq!(control.god[0].kind, nexterra_core::god::GOD_RAIN);
+        assert_eq!(control.jump_request, Some(50));
+        assert_eq!(control.follow_request.as_deref(), Some("people:3"));
+        assert_eq!(control.stories_request, 2);
+        let sp = control.split_request.take().unwrap();
+        assert_eq!(sp.years, 30);
+        assert_eq!(sp.gods.len(), 1);
+        assert_eq!(sp.gods[0].kind, nexterra_core::god::GOD_PLAGUE);
+    }
+
+    #[test]
     fn the_control_endpoint_parses_plainly() {
         let w = test_world();
         let s = snapshot(&w);
         let land = json_land(1);
-        let mut control = Control { paused: false, speed: 1, autosaved_year: 0 };
+        let mut control = Control {
+            paused: false,
+            speed: 1,
+            autosaved_year: 0,
+            god: Vec::new(),
+            jump_request: None,
+            jump_result: None,
+            follow_request: None,
+            follow_result: None,
+            stories_request: 0,
+            stories_result: Vec::new(),
+            stories_busy: false,
+            split_request: None,
+            split_result: None,
+        };
         let (status, _, _) = handle(
             "POST",
             "/control",
@@ -675,7 +1175,14 @@ mod tests {
         assert!(!control.paused);
         assert_eq!(control.speed, 2);
         // A speed outside 1..8 is ignored.
-        handle("POST", "/control", "{\"speed\":99}", &land, &s, &mut control);
+        handle(
+            "POST",
+            "/control",
+            "{\"speed\":99}",
+            &land,
+            &s,
+            &mut control,
+        );
         assert_eq!(control.speed, 2);
     }
 

@@ -5,7 +5,12 @@ mod serve;
 use std::path::Path;
 use std::process::exit;
 
+use nexterra_core::events;
+use nexterra_core::god::{kind_from_name, GodAction, GOD_N};
+use nexterra_core::land::REGIONS;
+use nexterra_core::rng::draw;
 use nexterra_core::save::{load, save};
+use nexterra_core::stories;
 use nexterra_core::world::World;
 
 fn usage() -> &'static str {
@@ -13,7 +18,11 @@ fn usage() -> &'static str {
        nexterra resume --save FILE --years N
        nexterra why [--seed N --years N | --save FILE] EVENT_NUMBER
        nexterra serve --seed N [--port 8080] [--lan]
-       nexterra survey --worlds N --years N"
+       nexterra survey --worlds N --years N
+       nexterra god --seed N --years N --god WEEK:KIND[:REGION[:PEOPLE]] ...
+       nexterra split --seed N --years N [--at YEAR] [--god WEEK:KIND[:REGION[:PEOPLE]] ...] [--pairs N]
+       nexterra stories --seed N --years N
+       nexterra jump --seed N --years N"
 }
 
 fn fail(msg: &str) -> ! {
@@ -31,6 +40,9 @@ struct Args {
     port: u16,
     lan: bool,
     worlds: u64,
+    gods: Vec<GodAction>,
+    pairs: u64,
+    at: u64,
 }
 
 fn parse_number(flag: &str, s: &str) -> u64 {
@@ -43,7 +55,15 @@ fn parse_number(flag: &str, s: &str) -> u64 {
 fn parse(args: &[String]) -> Args {
     let command = match args.first() {
         Some(c)
-            if c == "run" || c == "resume" || c == "why" || c == "serve" || c == "survey" =>
+            if c == "run"
+                || c == "resume"
+                || c == "why"
+                || c == "serve"
+                || c == "survey"
+                || c == "god"
+                || c == "split"
+                || c == "stories"
+                || c == "jump" =>
         {
             c.clone()
         }
@@ -56,6 +76,9 @@ fn parse(args: &[String]) -> Args {
     let mut port = 8080u16;
     let mut lan = false;
     let mut worlds = 100u64;
+    let mut gods: Vec<GodAction> = Vec::new();
+    let mut pairs = 0u64;
+    let mut at = 0u64;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -98,6 +121,60 @@ fn parse(args: &[String]) -> Args {
                 i += 1;
                 worlds = parse_number("--worlds", args.get(i).map(|s| s.as_str()).unwrap_or(""));
             }
+            "--god" => {
+                if command != "god" && command != "split" {
+                    fail("only god and split take --god");
+                }
+                i += 1;
+                let spec = args.get(i).cloned().unwrap_or_default();
+                let parts: Vec<&str> = spec.split(':').collect();
+                if parts.len() < 2 {
+                    fail(&format!(
+                        "--god wants WEEK:KIND[:REGION[:PEOPLE]], got \"{spec}\""
+                    ));
+                }
+                let week = match parts[0].parse::<u64>() {
+                    Ok(n) => n,
+                    Err(_) => fail(&format!("--god week wants a number, got \"{}\"", parts[0])),
+                };
+                let kind = match kind_from_name(parts[1]) {
+                    Some(k) => k,
+                    None => fail(&format!(
+                        "--god wants rain, drought, plague, genius, prophet or sign, got \"{}\"",
+                        parts[1]
+                    )),
+                };
+                let region = if parts.len() > 2 {
+                    parts[2].parse::<i64>().unwrap_or(-1)
+                } else {
+                    -1
+                };
+                let people = if parts.len() > 3 {
+                    parts[3].parse::<i64>().unwrap_or(-1)
+                } else {
+                    -1
+                };
+                gods.push(GodAction {
+                    week,
+                    kind,
+                    region,
+                    people,
+                });
+            }
+            "--pairs" => {
+                if command != "split" {
+                    fail("only split takes --pairs");
+                }
+                i += 1;
+                pairs = parse_number("--pairs", args.get(i).map(|s| s.as_str()).unwrap_or(""));
+            }
+            "--at" => {
+                if command != "split" {
+                    fail("only split takes --at");
+                }
+                i += 1;
+                at = parse_number("--at", args.get(i).map(|s| s.as_str()).unwrap_or(""));
+            }
             other => {
                 // why takes one trailing event number.
                 if command == "why" && event_id.is_none() {
@@ -122,13 +199,232 @@ fn parse(args: &[String]) -> Args {
             _ => {}
         }
     }
-    Args { command, seed, years, save, event_id, port, lan, worlds }
+    if command == "god" && gods.is_empty() {
+        fail("god needs at least one --god WEEK:KIND[:REGION[:PEOPLE]]");
+    }
+    gods.sort_by_key(|a| a.week);
+    Args {
+        command,
+        seed,
+        years,
+        save,
+        event_id,
+        port,
+        lan,
+        worlds,
+        gods,
+        pairs,
+        at,
+    }
+}
+
+/// S5.1: run a world with god actions and print its fingerprint.
+fn do_god(a: &Args) {
+    let mut w = World::new(a.seed);
+    w.god_actions = a.gods.clone();
+    for _ in 0..a.years {
+        for _ in 0..52 {
+            w.step();
+        }
+    }
+    let god_events = w
+        .events
+        .events
+        .iter()
+        .filter(|e| (19..=24).contains(&e.kind))
+        .count();
+    println!("fingerprint {:016x}", w.hash());
+    println!(
+        "god actions applied: {} god events: {}",
+        w.god_done, god_events
+    );
+}
+
+/// S5.3: the story finder over a finished world.
+fn do_stories(a: &Args) {
+    let mut w = World::new(a.seed);
+    for _ in 0..a.years {
+        for _ in 0..52 {
+            w.step();
+        }
+    }
+    let found = stories::find_stories(&w);
+    if found.is_empty() {
+        println!("no stories found in {} years of seed {}", a.years, a.seed);
+        return;
+    }
+    println!("top stories of seed {} ({} found):", a.seed, found.len());
+    for (i, s) in found.iter().take(10).enumerate() {
+        println!(
+            "{}. {} year {} place {} size {} score {}",
+            i + 1,
+            stories::story_name(s.kind),
+            s.year,
+            s.place,
+            s.size,
+            s.score
+        );
+        println!("   {}", s.sentences[0]);
+        println!("   {}", s.sentences[1]);
+    }
+}
+
+/// S5.6: jump ahead until something important happens.
+fn do_jump(a: &Args) {
+    let mut w = World::new(a.seed);
+    let n0 = w.events.events.len();
+    let start_year = w.year();
+    loop {
+        w.step();
+        if w.events.events.len() > n0 {
+            for e in &w.events.events[n0..] {
+                if events::important(e.kind) {
+                    println!(
+                        "jumped {} years to year {}: event {} kind {} at place {} size {}",
+                        w.year() - start_year,
+                        w.year(),
+                        e.id,
+                        e.kind,
+                        e.place,
+                        e.size
+                    );
+                    println!("fingerprint {:016x}", w.hash());
+                    return;
+                }
+            }
+        }
+        if w.year() as u64 >= start_year + a.years {
+            println!("nothing important in {} years", a.years);
+            println!("fingerprint {:016x}", w.hash());
+            return;
+        }
+    }
+}
+
+/// The population of every region, for the split comparison.
+fn region_pop(w: &World) -> Vec<i64> {
+    let mut pop = vec![0i64; REGIONS];
+    for g in &w.groups {
+        pop[g.region] += g.band.adults + g.band.children + g.band.old;
+    }
+    pop
+}
+
+/// S5.2: two copies from the same week, on two cores, with and without
+/// the god actions. Returns both fingerprints and both worlds.
+fn run_pair(seed: u64, years: u64, at: u64, gods: &[GodAction]) -> (u64, u64, World, World) {
+    let mut base = World::new(seed);
+    for _ in 0..at {
+        for _ in 0..52 {
+            base.step();
+        }
+    }
+    let mut a = base.clone();
+    let mut b = base.clone();
+    b.god_actions = gods.to_vec();
+    std::thread::scope(|s| {
+        let ta = s.spawn(move || {
+            for _ in 0..(years - at) {
+                for _ in 0..52 {
+                    a.step();
+                }
+            }
+            a
+        });
+        let tb = s.spawn(move || {
+            for _ in 0..(years - at) {
+                for _ in 0..52 {
+                    b.step();
+                }
+            }
+            b
+        });
+        let (a, b) = (ta.join().unwrap(), tb.join().unwrap());
+        (a.hash(), b.hash(), a, b)
+    })
+}
+
+/// S5.2: split time, compare, and tell the effect from luck.
+fn do_split(a: &Args) {
+    let at = if a.at == 0 { a.years / 2 } else { a.at };
+    if at == 0 || at >= a.years {
+        fail("--at wants a year between 1 and the total years");
+    }
+    let (ha, hb, wa, wb) = run_pair(a.seed, a.years, at, &a.gods);
+    println!(
+        "split seed {} at year {}: control {:016x} action {:016x} {}",
+        a.seed,
+        at,
+        ha,
+        hb,
+        if ha == hb {
+            "(identical)"
+        } else {
+            "(different)"
+        }
+    );
+    if ha != hb {
+        let pa = region_pop(&wa);
+        let pb = region_pop(&wb);
+        let mut diffs: Vec<(usize, i64, i64)> = Vec::new();
+        for i in 0..REGIONS {
+            if pa[i] != pb[i] {
+                diffs.push((i, pa[i], pb[i]));
+            }
+        }
+        diffs.sort_by_key(|d| -(d.1 - d.2).abs());
+        println!("regions that differ (top {}):", diffs.len().min(10));
+        for (i, x, y) in diffs.iter().take(10) {
+            println!("  region {}: {} -> {} ({})", i, x, y, y - x);
+        }
+        let ea = wa.events.events.len();
+        let eb = wb.events.events.len();
+        println!("events: control {}, action {}", ea, eb);
+    }
+    // Ten more pairs in the background tell the effect from luck: the
+    // control copy is deterministic, so any difference is the action.
+    if a.pairs > 0 {
+        for p in 0..a.pairs {
+            let kind = 1 + (draw(a.seed, 70, p, 0) % GOD_N as u64) as i64;
+            let week = at * 52 + 1 + draw(a.seed, 70, p, 1) % ((a.years - at) * 52);
+            let action = GodAction {
+                week,
+                kind,
+                region: -1,
+                people: -1,
+            };
+            let (h1, h2, w1, w2) = run_pair(a.seed, a.years, at, &[action]);
+            let pop_a = region_pop(&w1);
+            let pop_b = region_pop(&w2);
+            let delta: i64 = pop_a
+                .iter()
+                .zip(pop_b.iter())
+                .map(|(x, y)| (y - x).abs())
+                .sum();
+            println!(
+                "pair {}: {} at week {} -> {} ({} population points apart, events {} vs {})",
+                p + 1,
+                nexterra_core::god::name_from_kind(kind),
+                week,
+                if h1 == h2 { "identical" } else { "different" },
+                delta,
+                w1.events.events.len(),
+                w2.events.events.len()
+            );
+        }
+    }
 }
 
 fn report(w: &World) {
     let bands = w.homes().len();
-    println!("year {} people {} bands {} food {} wetness {}",
-        w.year(), w.people(), bands, w.food(), w.wetness);
+    println!(
+        "year {} people {} bands {} food {} wetness {}",
+        w.year(),
+        w.people(),
+        bands,
+        w.food(),
+        w.wetness
+    );
 }
 
 fn do_save(w: &World, path: &str) {
@@ -178,22 +474,23 @@ fn do_survey(worlds: u64, years: u64) {
     for _ in 0..cores.min(worlds as usize) {
         let next = next.clone();
         let tx = tx.clone();
-        let h = std::thread::spawn(move || {
-            loop {
-                let seed = next.fetch_add(1, Ordering::SeqCst);
-                if seed > worlds {
-                    break;
+        let h = std::thread::spawn(move || loop {
+            let seed = next.fetch_add(1, Ordering::SeqCst);
+            if seed > worlds {
+                break;
+            }
+            let mut w = World::new(seed);
+            for _ in 0..years {
+                for _ in 0..52 {
+                    w.step();
                 }
-                let mut w = World::new(seed);
-                for _ in 0..years {
-                    for _ in 0..52 {
-                        w.step();
-                    }
-                }
-                let (population, countries, largest, wars, collapses) = w.survey_stats();
-                if tx.send((seed, population, countries, largest, wars, collapses)).is_err() {
-                    break;
-                }
+            }
+            let (population, countries, largest, wars, collapses) = w.survey_stats();
+            if tx
+                .send((seed, population, countries, largest, wars, collapses))
+                .is_err()
+            {
+                break;
             }
         });
         handles.push(h);
@@ -220,9 +517,7 @@ fn do_survey(worlds: u64, years: u64) {
     for h in handles {
         let _ = h.join();
     }
-    println!(
-        "worlds where the largest country holds at most half the land: {half_land} of {done}"
-    );
+    println!("worlds where the largest country holds at most half the land: {half_land} of {done}");
 }
 
 const REGIONS_LAND: i64 = 500;
@@ -232,6 +527,22 @@ fn main() {
     let a = parse(&args);
     if a.command == "survey" {
         do_survey(a.worlds, a.years);
+        return;
+    }
+    if a.command == "stories" {
+        do_stories(&a);
+        return;
+    }
+    if a.command == "jump" {
+        do_jump(&a);
+        return;
+    }
+    if a.command == "god" {
+        do_god(&a);
+        return;
+    }
+    if a.command == "split" {
+        do_split(&a);
         return;
     }
     if a.command == "serve" {

@@ -1,6 +1,9 @@
 use std::process::Command;
 fn run(args: &[&str]) -> (bool, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_nexterra")).args(args).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_nexterra"))
+        .args(args)
+        .output()
+        .unwrap();
     (o.status.success(), String::from_utf8(o.stdout).unwrap())
 }
 #[test]
@@ -39,8 +42,12 @@ fn why_walks_the_cause_chain() {
     for _ in 0..30 * 52 {
         w.step();
     }
-    let first = w.events.record(30, 0, nexterra_core::events::EV_FAMINE, 12, -1);
-    let second = w.events.record(30, 0, nexterra_core::events::EV_GROUP_DEATH, 5, first);
+    let first = w
+        .events
+        .record(30, 0, nexterra_core::events::EV_FAMINE, 12, -1);
+    let second = w
+        .events
+        .record(30, 0, nexterra_core::events::EV_GROUP_DEATH, 5, first);
     nexterra_core::save::save(&w, std::path::Path::new(p)).unwrap();
     // why on the second event prints it, then its cause.
     let second_s = second.to_string();
@@ -49,11 +56,15 @@ fn why_walks_the_cause_chain() {
     let l: Vec<&str> = out.lines().collect();
     assert_eq!(l.len(), 2, "{out}");
     assert!(
-        l[0].starts_with(&format!("event {second} year 30 place 0 kind 1 size 5 cause {first}")),
+        l[0].starts_with(&format!(
+            "event {second} year 30 place 0 kind 1 size 5 cause {first}"
+        )),
         "{out}"
     );
     assert!(
-        l[1].starts_with(&format!("event {first} year 30 place 0 kind 6 size 12 cause -1")),
+        l[1].starts_with(&format!(
+            "event {first} year 30 place 0 kind 6 size 12 cause -1"
+        )),
         "{out}"
     );
     // why on an unknown id says it is gone. Thirty tribes make far more
@@ -81,8 +92,8 @@ fn serve_answers_a_request() {
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(400));
         let result = (|| -> Result<String, String> {
-            let mut s = std::net::TcpStream::connect(("127.0.0.1", p))
-                .map_err(|e| e.to_string())?;
+            let mut s =
+                std::net::TcpStream::connect(("127.0.0.1", p)).map_err(|e| e.to_string())?;
             s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
                 .unwrap();
             use std::io::{Read, Write};
@@ -96,9 +107,7 @@ fn serve_answers_a_request() {
         let _ = child.wait();
         match result {
             Ok(body) if body.contains("\"year\":") => return,
-            Ok(body) => {
-                last_err = format!("port {p}: bad body {}", &body[..body.len().min(80)])
-            }
+            Ok(body) => last_err = format!("port {p}: bad body {}", &body[..body.len().min(80)]),
             Err(e) => last_err = format!("port {p}: {e}"),
         }
     }
